@@ -8,6 +8,14 @@ const client = new MercadoPagoConfig({
   accessToken: process.env.MERCADOPAGO_ACCESS_TOKEN || "",
 });
 
+function formatPrice(amount: number): string {
+  return new Intl.NumberFormat("es-AR", {
+    style: "currency",
+    currency: "ARS",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
 export async function POST(request: Request) {
   try {
     const body = await request.json();
@@ -185,6 +193,41 @@ export async function POST(request: Request) {
       } catch (emailError) {
         // No bloqueamos el checkout si falla el mail
         console.error("Error al enviar el mail de confirmación:", emailError);
+      }
+    }
+
+    // 3.5. Aviso interno de pedido nuevo
+    const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
+    if (resend && adminEmail) {
+      try {
+        const itemsList = items
+          .map((item: any) => `${item.quantity}x ${item.title} — ${formatPrice(Number(item.unit_price) * Number(item.quantity))}`)
+          .join("<br>");
+
+        await resend.emails.send({
+          from: "DataWave <onboarding@resend.dev>",
+          to: adminEmail,
+          subject: `Nuevo pedido de ${customerName} — ${formatPrice(totalAmount)}`,
+          html: `
+            <div style="font-family: sans-serif; background:#09090b; color:#fff; padding:24px; border-radius:16px;">
+              <h1 style="color:#22d3ee;">Nuevo pedido recibido</h1>
+              <p style="color:#a1a1aa;">Número de pedido: <strong style="color:#fff;">${orderId}</strong></p>
+              <p style="color:#a1a1aa;">Cliente: <strong style="color:#fff;">${customerName}</strong> (${customerEmail})</p>
+              <p style="color:#a1a1aa;">Método de pago: <strong style="color:#fff;">${paymentMethod}</strong></p>
+              ${shippingAddress ? `<p style="color:#a1a1aa;">Envío a: ${shippingAddress}, ${shippingCity}, ${shippingProvince}</p>` : ""}
+              <hr style="border-color:#27272a; margin:16px 0;">
+              <p style="color:#a1a1aa;">${itemsList}</p>
+              <p style="margin-top:16px; font-weight:bold;">Total: ${formatPrice(totalAmount)}</p>
+              <p style="margin-top:16px;">
+                <a href="${process.env.NEXT_PUBLIC_SITE_URL}/admin" style="color:#22d3ee;">
+                  Ver en el panel de administración
+                </a>
+              </p>
+            </div>
+          `,
+        });
+      } catch (adminEmailError) {
+        console.error("Error al enviar el aviso de pedido nuevo:", adminEmailError);
       }
     }
 
