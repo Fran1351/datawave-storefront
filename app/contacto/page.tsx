@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, FormEvent } from "react";
+import { CONTACT_EMAIL, INSTAGRAM_URL } from "@/lib/contact";
 
 const CONTACT_INFO = {
   whatsapp: "5493573507831", // reemplazar por el número real, sin espacios ni +
-  email: "datawavee@gmail.com",
+  email: CONTACT_EMAIL,
   address: "Río Segundo, Córdoba, Argentina",
-  instagram: "https://instagram.com/datawavee__",
+  instagram: INSTAGRAM_URL,
 };
 
 type Status = "idle" | "loading" | "sent" | "error";

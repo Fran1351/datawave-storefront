@@ -1,14 +1,18 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { CONTACT_EMAIL } from "@/lib/contact";
+
 // NOTA: contenido genérico de referencia. Ajustá las respuestas (plazos, medios
 // de pago, zonas de envío) a tu operación real antes de publicar.
 
-const FAQS = [
+const FAQS: { q: string; a: ReactNode }[] = [
   {
     q: "¿Cómo hago un pedido?",
-    a: "Elegí los productos que querés desde el catálogo, agregalos al carrito y seguí los pasos de finalizar compra. Vas a recibir un email de confirmación una vez acreditado el pago.",
+    a: "Elegí los productos del catálogo, agregalos al carrito y seguí los pasos para finalizar la compra. Cuando registramos tu pedido te mandamos un email con el número y los pasos a seguir.",
   },
   {
     q: "¿Qué medios de pago aceptan?",
-    a: "Procesamos los pagos a través de Mercado Pago: tarjetas de crédito, débito, transferencia y dinero en cuenta.",
+    a: "Mercado Pago (tarjeta, débito o dinero en cuenta), transferencia bancaria o efectivo si retirás en el local.",
   },
   {
     q: "¿Cuánto tarda en llegar mi pedido?",
@@ -19,12 +23,23 @@ const FAQS = [
     a: "Sí, una vez despachado tu pedido te enviamos el código de seguimiento por email para que puedas rastrearlo.",
   },
   {
-    q: "¿Cómo cambio o devuelvo un producto?",
-    a: "Tenés 10 días corridos desde que recibís el producto para arrepentirte de la compra, siempre que esté sin uso y en su embalaje original. Escribinos por WhatsApp o email para coordinar el cambio.",
+    q: "¿Cómo devuelvo un producto si me arrepentí?",
+    a: (
+      <>
+        Si compraste por la web o a distancia, tenés 10 días corridos desde que lo recibís para
+        arrepentirte, sin dar motivos y sin costo: la devolución la pagamos nosotros. Podés abrirlo y
+        revisarlo, y no hace falta el embalaje original. No se aplica si ya lo usaste o consumiste. Usá
+        el{" "}
+        <Link href="/arrepentimiento" className="text-sky-400 hover:underline">
+          Botón de arrepentimiento
+        </Link>{" "}
+        o escribinos a {CONTACT_EMAIL}.
+      </>
+    ),
   },
   {
     q: "¿Los productos tienen garantía?",
-    a: "Sí, todos los productos cuentan con garantía legal de 30 días",
+    a: "Sí. Los productos nuevos tienen 6 meses de garantía legal desde la entrega. Los iPhones usados o reacondicionados tienen 3 meses. Si hay que trasladar el producto para repararlo, el flete lo pagamos nosotros. En productos que se consumen, como los perfumes, no corre ese plazo, pero si llegan fallados lo resolvemos.",
   },
   {
     q: "¿Cómo los contacto si tengo un problema con mi pedido?",

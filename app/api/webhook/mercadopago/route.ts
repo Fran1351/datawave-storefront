@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { MercadoPagoConfig, Payment } from "mercadopago";
 import { createAdminClient } from "@/lib/supabase-admin";
-import { mailLayout, notifyOwner, sendMail } from "@/lib/mail";
+import { CONSUMER_RIGHTS_HTML, mailLayout, notifyOwner, sendMail } from "@/lib/mail";
 import {
+  cancelledMark,
+  cancelledOnPurpose,
   cancelOrder,
   claim,
   mark,
@@ -10,6 +12,7 @@ import {
   notifyUncertainStock,
   readOrder,
   realPaymentId,
+  settledPaymentId,
   type OrderRow,
   type Step,
   type Supabase,
@@ -51,7 +54,7 @@ async function getPaymentId(request: Request): Promise<string | null> {
 async function finishPaid(supabase: Supabase, order: OrderRow, step: Step, paymentId: string) {
   let result;
 
-  if (step === "mail") {
+  if (step === "mail" || step === "reactivado") {
     const total = new Intl.NumberFormat("es-AR", {
       style: "currency",
       currency: "ARS",
@@ -66,7 +69,8 @@ async function finishPaid(supabase: Supabase, order: OrderRow, step: Step, payme
           `¡Gracias por tu compra, ${escapeHtml(order.customerName)}!`,
           `<p>Confirmamos que tu pago fue aprobado. Ya estamos preparando tu pedido.</p>
            <p style="color:#a1a1aa;">Número de pedido: <strong style="color:#fff;">${order.id}</strong></p>
-           <p style="color:#a1a1aa;">Total pagado: ${total}</p>`,
+           <p style="color:#a1a1aa;">Total pagado: ${total}</p>
+           ${CONSUMER_RIGHTS_HTML}`,
           { path: "/seguimiento", label: "Seguí el estado de tu pedido acá" }
         ),
       },
@@ -77,6 +81,17 @@ async function finishPaid(supabase: Supabase, order: OrderRow, step: Step, payme
         "no pudimos avisarle a un cliente que su pago fue aprobado",
         [`Pedido: ${order.id}`, `Pago: ${paymentId}`, "El pedido está pagado. Avisale vos al cliente."],
         `mail-fallido-${order.id}-${paymentId}`
+      );
+    }
+    if (step === "reactivado" && result !== "retry") {
+      result = await notifyOwner(
+        "un pago reactivó un pedido cancelado",
+        [
+          `Pedido: ${order.id}`,
+          `Pago: ${paymentId}`,
+          "Estaba cancelado porque un pago anterior no se completó. Ahora está pagado, con el stock reservado de nuevo. Preparalo.",
+        ],
+        `reactivado-${order.id}-${paymentId}`
       );
     }
   } else {
@@ -102,7 +117,18 @@ async function finishPaid(supabase: Supabase, order: OrderRow, step: Step, payme
 async function handleApproved(supabase: Supabase, orderId: string, paymentId: string, info: PaymentInfo) {
   for (let i = 0; i < MAX_ATTEMPTS; i++) {
     const { order, interrupted } = await readOrder(supabase, orderId);
-    if (!order) return console.error("El pago no corresponde a ningún pedido:", { orderId, paymentId });
+    if (!order) {
+      return mustNotify(
+        "pago aprobado sin pedido",
+        [
+          `Pago: ${paymentId}`,
+          `Pagado: ${info.transaction_amount} ${info.currency_id}`,
+          `Referencia: ${orderId}`,
+          "No existe ningún pedido con esa referencia. Buscá el pago en Mercado Pago y, si no lo reconocés, devolvelo.",
+        ],
+        `pago-sin-pedido-${paymentId}`
+      );
+    }
 
     // Un pago aprobado solo vale si es por el importe y la moneda del pedido
     const sameAmount = Math.abs(Number(info.transaction_amount) - Number(order.totalAmount)) < 0.01;
@@ -138,7 +164,7 @@ async function handleApproved(supabase: Supabase, orderId: string, paymentId: st
       if (!interrupted) return;
       // Un aviso anterior de este mismo pago quedó a medias: lo terminamos.
       // Si se cortó moviendo stock no lo repetimos, lo revisa el dueño.
-      const step = interrupted === "mail" ? "mail" : "revisar";
+      const step = interrupted === "stock" ? "revisar" : interrupted;
       const taken = await claim(supabase, order, { paymentId: mark(step, paymentId) });
       if (!taken) continue;
       return finishPaid(supabase, taken, step, paymentId);
@@ -148,6 +174,27 @@ async function handleApproved(supabase: Supabase, orderId: string, paymentId: st
       // Este pago ya se había acreditado y después cancelaron el pedido desde el
       // panel: un aviso repetido no lo revive
       if (interrupted) await closeInterrupted(supabase, order);
+      return;
+    }
+
+    if (cancelledOnPurpose(order)) {
+      if (interrupted) {
+        await closeInterrupted(supabase, order);
+        continue;
+      }
+      await mustNotify(
+        "entró un pago de un pedido cancelado",
+        [
+          `Pedido: ${orderId}`,
+          `Pago: ${paymentId}`,
+          "El pedido sigue cancelado y al cliente no le avisamos nada. Devolvé el pago, o marcá el pedido como pagado en el panel y avisale vos.",
+        ],
+        `pago-de-cancelado-${orderId}-${paymentId}`
+      );
+      // Guardamos el pago para reconocerlo si repiten el aviso o si reactivan el pedido
+      if (!realPaymentId(order)) {
+        await claim(supabase, order, { paymentId: cancelledMark("panel", paymentId) });
+      }
       return;
     }
 
@@ -165,7 +212,7 @@ async function handleApproved(supabase: Supabase, orderId: string, paymentId: st
       if (!moved) continue;
       if (moved.result === "rejected") throw new Error(`No se pudo reservar el stock de ${orderId}`);
 
-      const step = moved.result === "ok" ? "mail" : "revisar";
+      const step = moved.result === "ok" ? "reactivado" : "revisar";
       const next = await claim(supabase, moved.order, { paymentId: mark(step, paymentId) });
       if (!next) continue;
       return finishPaid(supabase, next, step, paymentId);
@@ -179,7 +226,7 @@ async function handleApproved(supabase: Supabase, orderId: string, paymentId: st
 /** Un cambio anterior se cortó moviendo stock: no lo repetimos a ciegas, lo revisa el dueño. */
 async function closeInterrupted(supabase: Supabase, order: OrderRow) {
   if (!(await notifyUncertainStock(order.id))) throw new Error(`Falta avisar del pedido ${order.id}`);
-  await claim(supabase, order, { status: "CANCELLED", paymentId: realPaymentId(order) });
+  await claim(supabase, order, { status: "CANCELLED", paymentId: settledPaymentId(order) });
 }
 
 async function handleRejected(supabase: Supabase, orderId: string, paymentId: string) {

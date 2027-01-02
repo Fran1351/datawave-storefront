@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-admin";
 import {
+  cancelledMark,
+  cancelledOnPurpose,
   cancelOrder,
   claim,
   moveWithStock,
   notifyUncertainStock,
   readOrder,
   realPaymentId,
+  settledPaymentId,
 } from "@/lib/orders";
 
 export async function GET() {
@@ -76,7 +79,7 @@ export async function PATCH(request: Request) {
     const paymentId = realPaymentId(order);
 
     if (interrupted === "stock" || interrupted === "revisar") {
-      await claim(supabase, order, { paymentId });
+      await claim(supabase, order, { paymentId: settledPaymentId(order) });
       return NextResponse.json(
         {
           error:
@@ -84,10 +87,6 @@ export async function PATCH(request: Request) {
         },
         { status: 409 }
       );
-    }
-
-    if (order.status === status) {
-      return NextResponse.json({ success: true });
     }
 
     const changed = NextResponse.json(
@@ -103,9 +102,18 @@ export async function PATCH(request: Request) {
       { status: 500 }
     );
 
-    // Cancelar devuelve el stock
+    if (order.status === status) {
+      // Ya lo había cancelado un rechazo: dejamos asentado que ahora es a propósito
+      if (status === "CANCELLED" && !cancelledOnPurpose(order)) {
+        const marked = await claim(supabase, order, { paymentId: cancelledMark("panel", paymentId) });
+        if (!marked) return changed;
+      }
+      return NextResponse.json({ success: true });
+    }
+
+    // Cancelar devuelve el stock. La marca evita que un pago posterior lo reactive solo
     if (status === "CANCELLED") {
-      const result = await cancelOrder(supabase, order, paymentId);
+      const result = await cancelOrder(supabase, order, cancelledMark("panel", paymentId));
       if (result === null) return changed;
       if (result === "rejected") return notMoved;
       if (result === "unknown") return uncertain;

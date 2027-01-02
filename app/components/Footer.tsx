@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CONTACT_EMAIL, INSTAGRAM_URL } from "@/lib/contact";
 
 export default function Footer() {
   return (
@@ -23,19 +24,17 @@ export default function Footer() {
 
           {/* Redes sociales */}
           <div className="flex items-center gap-3 pt-2">
-            <a
-              href="https://wa.me/5493511234567"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="WhatsApp"
+            <Link
+              href="/contacto"
+              aria-label="Contacto"
               className="w-9 h-9 rounded-full bg-zinc-900/80 border border-zinc-800/80 hover:border-sky-400/50 flex items-center justify-center text-zinc-400 hover:text-sky-400 transition"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-6l-4 4v-4z" />
               </svg>
-            </a>
+            </Link>
             <a
-              href="https://instagram.com/datawave"
+              href={INSTAGRAM_URL}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Instagram"
@@ -47,7 +46,7 @@ export default function Footer() {
               </svg>
             </a>
             <a
-              href="mailto:hola@datawave.com"
+              href={`mailto:${CONTACT_EMAIL}`}
               aria-label="Email"
               className="w-9 h-9 rounded-full bg-zinc-900/80 border border-zinc-800/80 hover:border-sky-400/50 flex items-center justify-center text-zinc-400 hover:text-sky-400 transition"
             >
@@ -114,6 +113,11 @@ export default function Footer() {
             <li>
               <Link href="/ayuda" className="hover:text-sky-400 transition-colors">
                 Centro de Ayuda
+              </Link>
+            </li>
+            <li>
+              <Link href="/arrepentimiento" className="hover:text-sky-400 transition-colors">
+                Botón de arrepentimiento
               </Link>
             </li>
           </ul>

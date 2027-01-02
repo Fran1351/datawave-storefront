@@ -37,6 +37,15 @@ export default function CookiesPage() {
                 aceptación en el aviso de cookies.
               </li>
               <li>
+                <strong className="text-white">Intento de compra:</strong> cuando confirmás un
+                pedido guardamos un identificador en el almacenamiento local (clave{" "}
+                <code className="bg-zinc-900 px-1.5 py-0.5 rounded text-cyan-400 text-sm">
+                  datawave-checkout
+                </code>
+                ), para no duplicarlo si tenés que reintentar. No incluye datos personales y también
+                es estrictamente necesario.
+              </li>
+              <li>
                 <strong className="text-white">Tu elección sobre este aviso:</strong> guardamos
                 si aceptaste o rechazaste las cookies, para no volver a mostrarte el banner en
                 cada visita.
@@ -57,12 +66,11 @@ export default function CookiesPage() {
           <section>
             <h2 className="text-xl font-bold text-white mb-2">Cookies de análisis</h2>
             <p>
-              Actualmente no usamos herramientas de analítica ni publicidad. Si en el futuro
-              incorporamos alguna (por ejemplo, para entender qué páginas se visitan más), esas
-              cookies solo se activarán si elegís <strong className="text-white">Aceptar</strong>{" "}
-              en el aviso que aparece al entrar al sitio. Si elegís{" "}
-              <strong className="text-white">Rechazar</strong>, seguimos guardando únicamente lo
-              necesario para que la tienda funcione (tu carrito).
+              Podemos usar Google Analytics para entender qué páginas se visitan más. Solo se activa
+              si elegís <strong className="text-white">Aceptar</strong> en el aviso que aparece al
+              entrar al sitio. Si elegís <strong className="text-white">Rechazar</strong>, no se
+              carga y guardamos únicamente lo necesario para que la tienda funcione. No usamos
+              cookies de publicidad.
             </p>
           </section>
 

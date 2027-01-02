@@ -1,6 +1,4 @@
-// NOTA: este es un texto genérico de referencia, no un documento legal validado.
-// Reemplazá los datos entre [corchetes] por los reales de tu empresa y, si el
-// volumen de venta lo justifica, hacé que un abogado lo revise antes de publicar.
+import { CONTACT_EMAIL } from "@/lib/contact";
 
 export default function PrivacidadPage() {
   return (
@@ -10,7 +8,7 @@ export default function PrivacidadPage() {
       <article className="max-w-3xl mx-auto">
         <p className="text-xs font-bold text-sky-300 uppercase tracking-widest">Legal</p>
         <h1 className="text-4xl md:text-5xl font-black mt-2 mb-2">Política de Privacidad</h1>
-        <p className="text-sm text-zinc-500 mb-12">Última actualización: [fecha]</p>
+        <p className="text-sm text-zinc-500 mb-12">Última actualización: 2 de enero de 2027</p>
 
         <div className="space-y-8 text-zinc-400 leading-relaxed text-sm md:text-base">
           
@@ -51,7 +49,7 @@ export default function PrivacidadPage() {
             <p>
               Conforme a la Ley 25.326 de Protección de Datos Personales, tenés
               derecho a acceder, rectificar, actualizar y suprimir tus datos
-              personales. Podés ejercer estos derechos escribiendo a datawavee@gmail.com. La Agencia de Acceso a la Información Pública, en su carácter
+              personales. Podés ejercer estos derechos escribiendo a {CONTACT_EMAIL}. La Agencia de Acceso a la Información Pública, en su carácter
               de Órgano de Control de la Ley 25.326, tiene la atribución de atender
               las denuncias y reclamos que se interpongan con relación al
               incumplimiento de las normas sobre protección de datos personales.

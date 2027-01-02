@@ -1,4 +1,5 @@
 import { getResend } from "@/lib/resend";
+import { CONTACT_EMAIL, WITHDRAWAL_SUBJECT } from "@/lib/contact";
 import { escapeHtml } from "@/lib/utils";
 
 /** "retry": falla pasajera, conviene reintentar. "failed": reintentar no lo arregla. */
@@ -44,6 +45,13 @@ export function mailLayout(title: string, content: string, link: { path: string;
     </div>
   `;
 }
+
+/** Derecho de arrepentimiento y garantía. Va en los mails de compra al cliente. */
+export const CONSUMER_RIGHTS_HTML = `
+  <p style="border:1px solid #22d3ee; border-radius:12px; padding:12px; color:#fff;">
+    <strong>Derecho de arrepentimiento:</strong> podés cancelar esta compra dentro de los 10 días corridos desde que recibís el producto, sin dar motivos y sin costo. Escribinos a ${CONTACT_EMAIL} con el asunto "${WITHDRAWAL_SUBJECT}". Los productos nuevos tienen 6 meses de garantía legal desde la entrega; no se aplica a los que se consumen, como los perfumes.
+  </p>
+`;
 
 /** Avisa al dueño de algo que hay que revisar a mano. Siempre queda también en el log. */
 export async function notifyOwner(subject: string, lines: string[], key: string): Promise<MailResult> {

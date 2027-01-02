@@ -6,6 +6,10 @@
 // Mientras falta un paso posterior al UPDATE, paymentId guarda una marca
 // "paso:fecha:idReal". Si el proceso se corta ahí, el próximo aviso encuentra
 // la marca y lo retoma, en vez de duplicarlo o perderlo sin que nadie se entere.
+//
+// Un pedido que se canceló a propósito guarda "cancelado:motivo:idReal". Esa
+// marca queda hasta que lo reactiven: un pago que llega después no lo revive
+// solo. Sin ella, la cancelación fue por un pago rechazado o que no se inició.
 import { createAdminClient } from "@/lib/supabase-admin";
 import { notifyOwner } from "@/lib/mail";
 
@@ -21,9 +25,11 @@ export interface OrderRow {
 }
 
 // stock: moviendo stock. mail: falta avisarle al cliente. revisar: falta avisarle al dueño.
-export type Step = "stock" | "mail" | "revisar";
+// reactivado: falta avisarles a los dos que un pago revivió un pedido cancelado.
+export type Step = "stock" | "mail" | "revisar" | "reactivado";
 
-const MARK = /^(stock|mail|revisar):(\d+):(.*)$/;
+const MARK = /^(stock|mail|revisar|reactivado):(\d+):(.*)$/;
+const CANCELLED_MARK = /^cancelado:\w+:(.*)$/;
 const MARK_MAX_AGE_MS = 2 * 60_000; // más que lo que tarda un pedido normal
 const WAIT_MS = 300;
 const MAX_WAITS = 10;
@@ -32,10 +38,26 @@ export function mark(step: Step, paymentId: string | null, at = Date.now()): str
   return `${step}:${at}:${paymentId ?? ""}`;
 }
 
-/** Id de pago real, sin la marca. */
-export function realPaymentId(order: OrderRow): string | null {
+/** Lo que queda en paymentId al cerrar el paso en curso. Conserva la marca de cancelado a propósito. */
+export function settledPaymentId(order: OrderRow): string | null {
   const match = order.paymentId?.match(MARK);
   return match ? match[3] || null : order.paymentId;
+}
+
+/** Id de pago real, sin ninguna marca. */
+export function realPaymentId(order: OrderRow): string | null {
+  const settled = settledPaymentId(order);
+  const match = settled?.match(CANCELLED_MARK);
+  return match ? match[1] || null : settled;
+}
+
+/** Valor de paymentId para un pedido que se cancela a propósito. */
+export function cancelledMark(reason: "panel", paymentId: string | null): string {
+  return `cancelado:${reason}:${paymentId ?? ""}`;
+}
+
+export function cancelledOnPurpose(order: OrderRow): boolean {
+  return order.status === "CANCELLED" && CANCELLED_MARK.test(settledPaymentId(order) ?? "");
 }
 
 /**

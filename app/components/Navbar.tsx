@@ -42,15 +42,27 @@ export default function Navbar() {
 
   return (
     <>
+      {/* Franja (h-8) + barra (h-20). El layout compensa la franja con pt-8 */}
       {/* Altura fija: solo animamos fondo/blur, nunca el padding, para que nada salte */}
       <header
-        className={`fixed top-0 left-0 right-0 z-40 h-20 flex items-center transition-colors duration-300 ${
+        className={`fixed top-0 left-0 right-0 z-40 transition-colors duration-300 ${
           scrolled || isMenuOpen
             ? "bg-zinc-950/90 backdrop-blur-md border-b border-zinc-800/80 shadow-2xl shadow-black/50"
             : "bg-transparent border-b border-transparent"
         }`}
       >
-        <div className="w-full max-w-7xl mx-auto px-6 sm:px-8 flex items-center justify-between">
+        {/* Visible siempre, sin abrir el menú: es una exigencia legal */}
+        <div className="h-8 bg-zinc-900 border-b border-zinc-800 flex items-center justify-center">
+          <Link
+            href="/arrepentimiento"
+            onClick={() => setIsMenuOpen(false)}
+            className="h-full px-4 flex items-center text-xs font-semibold text-zinc-200 underline underline-offset-2 hover:text-sky-400 transition-colors"
+          >
+            Botón de arrepentimiento
+          </Link>
+        </div>
+
+        <div className="h-20 w-full max-w-7xl mx-auto px-6 sm:px-8 flex items-center justify-between">
           {/* Logo: marca geométrica propia, sin el ">" de terminal */}
           <Link
             href="/"

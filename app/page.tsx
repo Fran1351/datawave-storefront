@@ -89,8 +89,8 @@ export default async function Home() {
             <p className="text-xs text-zinc-500 uppercase tracking-wider mt-1">Atención al Cliente</p>
           </div>
           <div>
-            <p className="text-3xl font-extrabold text-white">100%</p>
-            <p className="text-xs text-zinc-500 uppercase tracking-wider mt-1">Garantía de funcionamiento</p>
+            <p className="text-3xl font-extrabold text-white">6 meses</p>
+            <p className="text-xs text-zinc-500 uppercase tracking-wider mt-1">Garantía legal en tecnología nueva</p>
           </div>
           <div>
             <p className="text-3xl font-extrabold text-white">4.9★</p>
@@ -160,7 +160,7 @@ export default async function Home() {
               <span className="text-xs font-semibold text-blue-400 uppercase tracking-wider">Envios a todo el país</span>
               <h3 className="text-2xl font-bold mt-2 text-white">Seguro</h3>
               <p className="text-zinc-400 text-sm mt-4 leading-relaxed">
-                Garantizamos que tu pedido llegue en perfectas condiciones, con opciones de seguimiento y soporte durante todo el proceso de envío.
+                Si tu pedido llega dañado o con una falla, escribinos y lo resolvemos. Podés consultar el estado de tu compra con el número de pedido.
               </p>
             </div>
           </div>
@@ -247,7 +247,7 @@ export default async function Home() {
             ¿Listo para encontrar tu próximo producto favorito?
           </h2>
           <p className="mt-4 text-zinc-400 max-w-md relative z-10 text-sm md:text-base">
-            Calidad garantizada, envíos a todo el país y atención personalizada.
+            Productos con garantía legal, envíos a todo el país y atención personalizada.
           </p>
           <Link
             href="/productos"

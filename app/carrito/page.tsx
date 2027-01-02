@@ -146,7 +146,7 @@ export default function CartPage() {
             </div>
 
             {/* Resumen del Pedido */}
-            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-8 sticky top-28">
+            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-8 sticky top-36">
               <h2 className="text-xl font-bold mb-6">Resumen del pedido</h2>
 
               <div className="space-y-4 text-sm">

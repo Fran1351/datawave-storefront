@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { MercadoPagoConfig, Preference } from "mercadopago";
 import { createAdminClient } from "@/lib/supabase-admin";
 import { randomUUID } from "crypto";
-import { mailLayout, notifyOwner, sendMail } from "@/lib/mail";
+import { CONSUMER_RIGHTS_HTML, mailLayout, notifyOwner, sendMail } from "@/lib/mail";
 import { cancelOrder, readOrder, type Supabase } from "@/lib/orders";
 import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 import { MOCK_PRODUCTS } from "@/app/data/products";
@@ -61,15 +61,21 @@ async function restoreStock(supabase: Supabase, orderId: string, items: StockIte
 }
 
 // Borra un pedido que quedó incompleto y recién ahí devuelve el stock: si no se
-// pudo borrar, sigue reservándolo y cancelarlo desde el panel lo devolvería otra vez
-async function discardOrder(supabase: Supabase, orderId: string, items: StockItem[]) {
-  const { error } = await supabase.from("Order").delete().eq("id", orderId);
-  if (!error) return restoreStock(supabase, orderId, items);
+// pudo borrar, sigue reservándolo y cancelarlo desde el panel lo devolvería otra vez.
+// updatedAt identifica la fila de esta request: con el mismo id puede haber otra,
+// de un envío duplicado que sí terminó. Devuelve false si no se pudo borrar.
+async function discardOrder(supabase: Supabase, orderId: string, updatedAt: string, items: StockItem[]) {
+  const { error } = await supabase.from("Order").delete().eq("id", orderId).eq("updatedAt", updatedAt);
+  if (!error) {
+    await restoreStock(supabase, orderId, items);
+    return true;
+  }
   await notifyOwner(
     "quedó un pedido incompleto",
     [`Pedido: ${orderId}`, "Falló al registrarse y no pudimos borrarlo. Su stock puede haber quedado reservado."],
     `pedido-incompleto-${orderId}`
   );
+  return false;
 }
 
 /**
@@ -291,9 +297,10 @@ export async function POST(request: Request) {
 
     if (attempt === null) {
       // 2. Creamos el pedido en estado PENDING
+      const updatedAt = new Date().toISOString();
       const { error: orderError } = await supabase
         .from("Order")
-        .insert({ ...order, status: "PENDING", updatedAt: new Date().toISOString() });
+        .insert({ ...order, status: "PENDING", updatedAt });
 
       if (orderError?.code === "23505") {
         // Otra request con el mismo id ganó la carrera: devolvemos lo que
@@ -302,8 +309,13 @@ export async function POST(request: Request) {
         attempt = await waitForAttempt(supabase, order, items);
       } else if (orderError) {
         console.error("Error al crear el pedido:", orderError);
-        await discardOrder(supabase, orderId, stockItems);
-        return newAttempt("No se pudo registrar el pedido. Intentá de nuevo.", 500);
+        const error = "No se pudo registrar el pedido. Intentá de nuevo.";
+        // Con código, la base lo rechazó y esta request no creó nada. Sin código
+        // se cortó y pudo haberlo creado: hay que borrarlo.
+        if (orderError.code) await restoreStock(supabase, orderId, stockItems);
+        else if (!(await discardOrder(supabase, orderId, updatedAt, stockItems))) return newAttempt(error, 500);
+        // Mismo id en el próximo intento: si otra request creó el pedido, lo encuentra
+        return NextResponse.json({ error }, { status: 500 });
       } else {
         // 3. Creamos los items del pedido
         const { error: itemsError } = await supabase.from("OrderItem").insert(
@@ -318,7 +330,7 @@ export async function POST(request: Request) {
 
         if (itemsError) {
           console.error("Error al crear los items del pedido:", itemsError);
-          await discardOrder(supabase, orderId, stockItems);
+          await discardOrder(supabase, orderId, updatedAt, stockItems);
           return newAttempt("No se pudieron registrar los productos del pedido. Intentá de nuevo.", 500);
         }
         attempt = "pending";
@@ -432,7 +444,8 @@ export async function POST(request: Request) {
           nextStep +
             line(`Número de pedido: ${strong(orderId)}`) +
             line(`Total: ${strong(formatPrice(totalAmount))}`) +
-            (shippingLine && line(`Dirección de entrega: ${shippingLine}`)),
+            (shippingLine && line(`Dirección de entrega: ${shippingLine}`)) +
+            CONSUMER_RIGHTS_HTML,
           { path: "/seguimiento", label: "Seguí el estado de tu pedido acá" }
         ),
       },

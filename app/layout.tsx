@@ -53,7 +53,7 @@ export default function RootLayout({
         <ToastProvider>
           <CartProvider>
             <Navbar />
-            <main className="flex-grow">{children}</main>
+            <main className="flex-grow pt-8">{children}</main>
             <Footer />
           </CartProvider>
         </ToastProvider>

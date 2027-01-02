@@ -5,6 +5,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { useCart } from "@/app/context/CartContext";
 import { clearAttempt, getAttemptId } from "@/app/lib/checkout-attempt";
+import { CONTACT_EMAIL } from "@/lib/contact";
 import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 
 type PaymentMethod = "mercadopago" | "transferencia" | "efectivo";
@@ -147,15 +148,25 @@ export default function CheckoutPage() {
         paymentMethod,
       };
 
-      const response = await fetch("/api/checkout", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ ...order, orderId: getAttemptId(order) }),
-      });
+      const send = async () => {
+        const response = await fetch("/api/checkout", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ...order, orderId: getAttemptId(order) }),
+        });
+        return { response, data: await response.json() };
+      };
 
-      const data = await response.json();
+      let { response, data } = await send();
+
+      // El intento anterior ya se cerró (por ejemplo, rechazaron el pago):
+      // arrancamos otro solo, sin pedirle al cliente que confirme de nuevo
+      if (response.status === 409 && data.code === "NEW_ATTEMPT") {
+        clearAttempt();
+        ({ response, data } = await send());
+      }
 
       if (!response.ok) {
         // Cambió un precio o el envío: mostramos los valores vigentes para que
@@ -221,13 +232,13 @@ export default function CheckoutPage() {
                 <span className="text-zinc-400">Alias</span>
                 <span className="font-mono font-semibold">{BANK_ALIAS}</span>
               </div>
-              <div className="flex justify-between text-sm">
+              <div className="flex justify-between gap-4 text-sm">
                 <span className="text-zinc-400">CVU</span>
-                <span className="font-mono font-semibold">{BANK_CVU}</span>
+                <span className="font-mono font-semibold text-right break-all">{BANK_CVU}</span>
               </div>
-              <div className="flex justify-between text-sm">
+              <div className="flex justify-between gap-4 text-sm">
                 <span className="text-zinc-400">Titular</span>
-                <span className="font-semibold">{BANK_HOLDER}</span>
+                <span className="font-semibold text-right">{BANK_HOLDER}</span>
               </div>
               <div className="flex justify-between text-sm border-t border-zinc-800 pt-3">
                 <span className="text-zinc-400">Monto</span>
@@ -264,6 +275,15 @@ export default function CheckoutPage() {
               ver el estado del pedido
             </Link>
             .
+          </p>
+
+          <p className="text-sm text-zinc-400 mt-4">
+            Si te arrepentís, tenés 10 días corridos desde que recibís el producto para avisarnos, sin
+            costo. Usá el{" "}
+            <Link href="/arrepentimiento" className="text-cyan-400 hover:underline">
+              Botón de arrepentimiento
+            </Link>{" "}
+            o escribinos a {CONTACT_EMAIL}.
           </p>
 
           <Link
@@ -441,6 +461,23 @@ export default function CheckoutPage() {
             </div>
           </section>
 
+          {/* Derecho de arrepentimiento. Los enlaces abren aparte para no perder el formulario */}
+          <p className="text-sm text-zinc-300 leading-relaxed border border-zinc-700 rounded-2xl p-4">
+            <strong className="text-white">
+              Tenés derecho a arrepentirte de esta compra dentro de los 10 días corridos desde que
+              recibís el producto, sin dar motivos y sin costo.
+            </strong>{" "}
+            Conocé cómo hacerlo en{" "}
+            <Link href="/arrepentimiento" target="_blank" className="text-cyan-400 hover:underline">
+              Botón de arrepentimiento
+            </Link>
+            . Al confirmar, aceptás los{" "}
+            <Link href="/terminos" target="_blank" className="text-cyan-400 hover:underline">
+              Términos y Condiciones
+            </Link>
+            .
+          </p>
+
           {/* Botón de Pago */}
           <button
             type="submit"
@@ -459,7 +496,7 @@ export default function CheckoutPage() {
 
         {/* Resumen de Compra */}
         <aside className="lg:col-span-5">
-          <div className="bg-zinc-900/40 border border-zinc-800/80 rounded-2xl p-6 backdrop-blur-xl sticky top-28 space-y-6">
+          <div className="bg-zinc-900/40 border border-zinc-800/80 rounded-2xl p-6 backdrop-blur-xl sticky top-36 space-y-6">
             <h2 className="text-sm font-mono text-zinc-400 uppercase tracking-wider border-b border-zinc-800 pb-4">
               Resumen del Pedido ({cart.reduce((acc, i) => acc + i.quantity, 0)})
             </h2>
