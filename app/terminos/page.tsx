@@ -44,7 +44,8 @@ export default function TerminosPage() {
             <p>
               Podés pagar con Mercado Pago, por transferencia o en efectivo al retirar en el local.
               Cuando registramos tu pedido te mandamos un email con el número y los pasos a seguir. Si
-              pagás por transferencia, envianos el comprobante con el número de pedido. Si no podemos
+              pagás por transferencia, envianos el comprobante con el número de pedido. Si no recibimos
+              el pago dentro de las 24 horas, el pedido se cancela y el stock se libera. Si no podemos
               entregarte un producto que ya pagaste, te avisamos y podés elegir entre esperar la
               entrega, recibir un producto equivalente o cancelar y recuperar todo lo que pagaste.
             </p>

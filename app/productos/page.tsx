@@ -1,6 +1,5 @@
 "use client";
 
-import Navbar from "@/app/components/Navbar";
 import { MOCK_PRODUCTS } from "@/app/data/products";
 import { ProductCard } from "@/app/components/ProductCard";
 import { useState, useMemo, useEffect } from "react";
@@ -110,8 +109,6 @@ export default function Productos() {
 
   return (
     <main className="min-h-screen bg-zinc-950 text-white">
-      <Navbar />
-
       {/* ENCABEZADO */}
       <section className="px-8 md:px-20 pt-36 pb-10">
         <div className="max-w-6xl mx-auto">

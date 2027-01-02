@@ -10,8 +10,11 @@
 // Un pedido que se canceló a propósito guarda "cancelado:motivo:idReal". Esa
 // marca queda hasta que lo reactiven: un pago que llega después no lo revive
 // solo. Sin ella, la cancelación fue por un pago rechazado o que no se inició.
+// Uno que el dueño volvió a dejar pendiente guarda "desde:fecha:idReal", y su
+// plazo para pagar se cuenta desde esa fecha (ver lib/payment-deadline.ts).
 import { createAdminClient } from "@/lib/supabase-admin";
 import { notifyOwner } from "@/lib/mail";
+import { SINCE_MARK } from "@/lib/payment-deadline";
 
 export type Supabase = ReturnType<typeof createAdminClient>;
 
@@ -29,7 +32,9 @@ export interface OrderRow {
 export type Step = "stock" | "mail" | "revisar" | "reactivado";
 
 const MARK = /^(stock|mail|revisar|reactivado):(\d+):(.*)$/;
-const CANCELLED_MARK = /^cancelado:\w+:(.*)$/;
+// panel: lo canceló el dueño. vencido: pasó el plazo sin pago. incompleto: se cortó al registrarse.
+export type CancelReason = "panel" | "vencido" | "incompleto";
+const CANCELLED_MARK = /^cancelado:(panel|vencido|incompleto):(.*)$/;
 const MARK_MAX_AGE_MS = 2 * 60_000; // más que lo que tarda un pedido normal
 const WAIT_MS = 300;
 const MAX_WAITS = 10;
@@ -38,8 +43,14 @@ export function mark(step: Step, paymentId: string | null, at = Date.now()): str
   return `${step}:${at}:${paymentId ?? ""}`;
 }
 
-/** Lo que queda en paymentId al cerrar el paso en curso. Conserva la marca de cancelado a propósito. */
-export function settledPaymentId(order: OrderRow): string | null {
+/** Hay un cambio sin terminar y ya pasó tiempo de sobra: el proceso se cortó. */
+export function isInterrupted(order: { paymentId: string | null }): boolean {
+  const match = order.paymentId?.match(MARK);
+  return !!match && Date.now() - Number(match[2]) > MARK_MAX_AGE_MS;
+}
+
+/** Lo que queda en paymentId al cerrar el paso en curso. Conserva las marcas que no son de un paso. */
+export function settledPaymentId(order: { paymentId: string | null }): string | null {
   const match = order.paymentId?.match(MARK);
   return match ? match[3] || null : order.paymentId;
 }
@@ -47,17 +58,25 @@ export function settledPaymentId(order: OrderRow): string | null {
 /** Id de pago real, sin ninguna marca. */
 export function realPaymentId(order: OrderRow): string | null {
   const settled = settledPaymentId(order);
-  const match = settled?.match(CANCELLED_MARK);
-  return match ? match[1] || null : settled;
+  const match = settled?.match(CANCELLED_MARK) ?? settled?.match(SINCE_MARK);
+  return match ? match[2] || null : settled;
 }
 
 /** Valor de paymentId para un pedido que se cancela a propósito. */
-export function cancelledMark(reason: "panel", paymentId: string | null): string {
+export function cancelledMark(reason: CancelReason, paymentId: string | null): string {
   return `cancelado:${reason}:${paymentId ?? ""}`;
 }
 
-export function cancelledOnPurpose(order: OrderRow): boolean {
-  return order.status === "CANCELLED" && CANCELLED_MARK.test(settledPaymentId(order) ?? "");
+/** Por qué se canceló a propósito, o null si no fue a propósito. */
+export function cancelReason(order: { status: string; paymentId: string | null }): CancelReason | null {
+  if (order.status !== "CANCELLED") return null;
+  const match = settledPaymentId(order)?.match(CANCELLED_MARK);
+  return match ? (match[1] as CancelReason) : null;
+}
+
+/** Valor de paymentId para un pedido que vuelve a quedar pendiente: el plazo arranca de nuevo. */
+export function pendingSinceMark(paymentId: string | null): string {
+  return `desde:${Date.now()}:${paymentId ?? ""}`;
 }
 
 /**
@@ -174,16 +193,56 @@ export async function moveWithStock(
 }
 
 /** Deja el aviso de stock incierto. Devuelve false si conviene reintentar el aviso. */
-export async function notifyUncertainStock(orderId: string): Promise<boolean> {
+export async function notifyUncertainStock(orderId: string, status?: string): Promise<boolean> {
   const sent = await notifyOwner(
     "no pudimos confirmar el stock de un pedido",
     [
       `Pedido: ${orderId}`,
       "Una operación de stock se cortó y no sabemos si llegó a aplicarse. Compará el stock de sus productos con las unidades reales.",
+      ...(status === "PAID"
+        ? ["El pedido figura pagado. Fijate si hay unidades antes de prepararlo, y avisale al cliente: puede no haber recibido el mail."]
+        : []),
     ],
     `stock-incierto-${orderId}`
   );
   return sent !== "retry";
+}
+
+/**
+ * Un cambio anterior se cortó moviendo stock: no lo repetimos a ciegas, lo
+ * revisa el dueño. Devuelve false si otro proceso lo cerró antes.
+ */
+export async function closeInterrupted(
+  supabase: Supabase,
+  order: OrderRow,
+  status = order.status
+): Promise<boolean> {
+  if (!(await notifyUncertainStock(order.id, status))) throw new Error(`Falta avisar del pedido ${order.id}`);
+  return !!(await claim(supabase, order, { status, paymentId: settledPaymentId(order) }));
+}
+
+/**
+ * Cierra un pedido que quedó sin items porque el checkout se cortó justo después
+ * de crearlo. Su stock sí se descontó, pero no quedó registrado de qué productos:
+ * lo corrige el dueño. Devuelve false si otro proceso lo cerró antes.
+ */
+export async function closeIncomplete(supabase: Supabase, order: OrderRow): Promise<boolean> {
+  const settled = cancelledMark("incompleto", null);
+  const closed = await claim(supabase, order, { status: "CANCELLED", paymentId: mark("stock", settled) });
+  if (!closed) return false;
+
+  const sent = await notifyOwner(
+    "una compra se cortó y dejó stock descontado",
+    [
+      `Pedido: ${order.id}`,
+      `Total: ${order.totalAmount} ARS`,
+      "Se descontó el stock, pero el pedido quedó sin productos y no sabemos cuáles eran. Lo cancelamos. Compará el stock con las unidades reales.",
+    ],
+    `pedido-sin-items-${order.id}`
+  );
+  // Si falta avisar, la marca vencida hace que la próxima pasada lo retome
+  await claim(supabase, closed, { paymentId: sent === "retry" ? mark("stock", settled, 0) : settled });
+  return true;
 }
 
 /**

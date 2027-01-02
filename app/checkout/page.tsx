@@ -6,6 +6,7 @@ import Image from "next/image";
 import { useCart } from "@/app/context/CartContext";
 import { clearAttempt, getAttemptId } from "@/app/lib/checkout-attempt";
 import { CONTACT_EMAIL } from "@/lib/contact";
+import { formatDeadline } from "@/lib/payment-deadline";
 import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 
 type PaymentMethod = "mercadopago" | "transferencia" | "efectivo";
@@ -20,7 +21,12 @@ export default function CheckoutPage() {
   const { cart, totalPrice, clearCart, syncCart } = useCart();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("mercadopago");
-  const [confirmedOrder, setConfirmedOrder] = useState<{ id: string; method: PaymentMethod; total: number } | null>(null);
+  const [confirmedOrder, setConfirmedOrder] = useState<{
+    id: string;
+    method: PaymentMethod;
+    total: number;
+    expiresAt: number;
+  } | null>(null);
 
   const [formData, setFormData] = useState({
     name: "",
@@ -191,7 +197,12 @@ export default function CheckoutPage() {
       }
 
       // Transferencia o efectivo: mostramos instrucciones en la misma página
-      setConfirmedOrder({ id: data.orderId, method: paymentMethod, total: data.totalAmount });
+      setConfirmedOrder({
+        id: data.orderId,
+        method: paymentMethod,
+        total: data.totalAmount,
+        expiresAt: data.expiresAt,
+      });
       clearCart();
       clearAttempt();
     } catch (error) {
@@ -268,6 +279,12 @@ export default function CheckoutPage() {
               </p>
             </div>
           )}
+
+          <p className="text-sm text-amber-200 border border-amber-500/30 bg-amber-500/10 rounded-xl p-4 mt-6">
+            {confirmedOrder.method === "transferencia" ? "Transferí" : "Retiralo y pagalo"} antes del{" "}
+            <strong>{formatDeadline(confirmedOrder.expiresAt)}</strong> (24 horas). Si no recibimos el pago
+            dentro de ese plazo, el pedido se cancela y el stock se libera.
+          </p>
 
           <p className="text-sm text-zinc-400 mt-6">
             Guardá el número: con él y tu email podés{" "}
@@ -460,6 +477,20 @@ export default function CheckoutPage() {
               ))}
             </div>
           </section>
+
+          {/* Plazo para pagar */}
+          <p className="text-sm text-amber-200 leading-relaxed border border-amber-500/30 bg-amber-500/10 rounded-2xl p-4">
+            <strong>
+              {
+                {
+                  mercadopago: "Tenés 24 horas para completar el pago en Mercado Pago.",
+                  transferencia: "Tenés 24 horas para transferir y enviarnos el comprobante.",
+                  efectivo: "Tenés 24 horas para retirar y pagar en el local.",
+                }[paymentMethod]
+              }
+            </strong>{" "}
+            Si no recibimos el pago dentro de las 24 horas, el pedido se cancela y el stock se libera.
+          </p>
 
           {/* Derecho de arrepentimiento. Los enlaces abren aparte para no perder el formulario */}
           <p className="text-sm text-zinc-300 leading-relaxed border border-zinc-700 rounded-2xl p-4">

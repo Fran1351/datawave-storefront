@@ -2,15 +2,17 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-admin";
 import {
   cancelledMark,
-  cancelledOnPurpose,
   cancelOrder,
+  cancelReason,
   claim,
   moveWithStock,
   notifyUncertainStock,
+  pendingSinceMark,
   readOrder,
   realPaymentId,
   settledPaymentId,
 } from "@/lib/orders";
+import { paymentDeadline, PAYMENT_WINDOW_MS } from "@/lib/payment-deadline";
 
 export async function GET() {
   try {
@@ -40,6 +42,9 @@ export async function GET() {
 
     const ordersWithItems = (orders ?? []).map((order) => ({
       ...order,
+      // Hasta cuándo se puede pagar, y si se canceló por pasarse de ese plazo
+      expiresAt: order.status === "PENDING" ? paymentDeadline(order) || null : null,
+      expired: cancelReason(order) === "vencido",
       items: (items ?? []).filter((item) => item.orderId === order.id),
     }));
 
@@ -104,7 +109,7 @@ export async function PATCH(request: Request) {
 
     if (order.status === status) {
       // Ya lo había cancelado un rechazo: dejamos asentado que ahora es a propósito
-      if (status === "CANCELLED" && !cancelledOnPurpose(order)) {
+      if (status === "CANCELLED" && !cancelReason(order)) {
         const marked = await claim(supabase, order, { paymentId: cancelledMark("panel", paymentId) });
         if (!marked) return changed;
       }
@@ -120,9 +125,16 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ success: true });
     }
 
+    // Si vuelve a quedar pendiente, el plazo para pagar arranca de nuevo
+    const nextPaymentId = status === "PENDING" ? pendingSinceMark(paymentId) : paymentId;
+    const done = NextResponse.json({
+      success: true,
+      expiresAt: status === "PENDING" ? Date.now() + PAYMENT_WINDOW_MS : null,
+    });
+
     // Reactivar un cancelado lo vuelve a descontar
     if (order.status === "CANCELLED") {
-      const moved = await moveWithStock(supabase, order, status, paymentId);
+      const moved = await moveWithStock(supabase, order, status, nextPaymentId);
       if (!moved) return changed;
       if (moved.result === "rejected") return notMoved;
       if (moved.result === "insufficient") {
@@ -133,13 +145,13 @@ export async function PATCH(request: Request) {
         );
       }
       if (moved.result === "unknown") await notifyUncertainStock(order.id);
-      await claim(supabase, moved.order, { paymentId });
-      return moved.result === "ok" ? NextResponse.json({ success: true }) : uncertain;
+      await claim(supabase, moved.order, { paymentId: nextPaymentId });
+      return moved.result === "ok" ? done : uncertain;
     }
 
     // Entre pendiente y pagado el stock no cambia
-    if (!(await claim(supabase, order, { status, paymentId }))) return changed;
-    return NextResponse.json({ success: true });
+    if (!(await claim(supabase, order, { status, paymentId: nextPaymentId }))) return changed;
+    return done;
   } catch (error) {
     console.error("Error inesperado al actualizar pedido:", error);
     return NextResponse.json({ error: "No se pudo actualizar el pedido" }, { status: 500 });

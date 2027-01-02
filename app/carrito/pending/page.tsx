@@ -20,7 +20,8 @@ function PendingContent() {
         <h1 className="text-2xl font-bold mb-2">Pago en proceso</h1>
         <p className="text-zinc-400 text-sm mb-6">
           Tu pago está siendo revisado (por ejemplo, si pagaste con efectivo en un punto de pago).
-          Te avisamos por email en cuanto se confirme.
+          Te avisamos por email en cuanto se confirme. Si te dieron un cupón, pagalo dentro de las 24
+          horas desde que hiciste el pedido: después se cancela y el stock se libera.
         </p>
 
         {orderId && (

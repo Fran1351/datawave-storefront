@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase-admin";
+import { cancelReason } from "@/lib/orders";
+import { paymentDeadline } from "@/lib/payment-deadline";
 import { MOCK_PRODUCTS } from "@/app/data/products";
 
 export async function POST(request: Request) {
@@ -51,6 +53,8 @@ export async function POST(request: Request) {
       order: {
         id: order.id,
         status: order.status,
+        expired: cancelReason(order) === "vencido",
+        expiresAt: order.status === "PENDING" ? paymentDeadline(order) || null : null,
         customerName: order.customerName,
         paymentMethod: order.paymentMethod,
         totalAmount: order.totalAmount,

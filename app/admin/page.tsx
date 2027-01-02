@@ -33,6 +33,8 @@ type Order = {
   totalAmount: number;
   status: OrderStatus;
   updatedAt: string;
+  expiresAt: number | null; // hasta cuándo se puede pagar, si está pendiente
+  expired: boolean; // se canceló por pasarse de ese plazo
   items: OrderItem[];
 };
 
@@ -51,6 +53,13 @@ const STATUS_STYLES: Record<OrderStatus, string> = {
   CANCELLED: "bg-red-500/10 text-red-400 border-red-500/30",
 };
 
+/** Cuánto falta para que venza un pedido pendiente. */
+function timeLeft(expiresAt: number, now: number): string {
+  const minutes = Math.ceil((expiresAt - now) / 60_000);
+  if (minutes <= 0) return "Plazo cumplido: se cancela solo, salvo que haya un pago en proceso";
+  return minutes < 60 ? `Vence en ${minutes} min` : `Vence en ${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 export default function AdminDashboard() {
   const [stock, setStock] = useState<StockMap>({});
   const [pricing, setPricing] = useState<PricingMap>({});
@@ -63,6 +72,13 @@ export default function AdminDashboard() {
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "all">("all");
+
+  const [now, setNow] = useState(() => Date.now()); // para "Vence en..."
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const router = useRouter();
 
@@ -124,6 +140,7 @@ export default function AdminDashboard() {
         throw new Error(data.error || "Error al cargar pedidos");
       }
       setOrders(data.orders);
+      setNow(Date.now());
     } catch (err: any) {
       setOrdersError(err.message || "Error al cargar pedidos");
     } finally {
@@ -144,8 +161,11 @@ export default function AdminDashboard() {
         throw new Error(data.error || "No se pudo actualizar");
       }
       setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
+        prev.map((o) =>
+          o.id === orderId ? { ...o, status: newStatus, expiresAt: data.expiresAt ?? null, expired: false } : o
+        )
       );
+      setNow(Date.now());
     } catch (err: any) {
       alert(err.message || "No se pudo actualizar el estado del pedido");
       fetchOrders(); // el pedido puede haber cambiado igual: mostramos cómo quedó
@@ -540,8 +560,17 @@ export default function AdminDashboard() {
                           <span
                             className={`inline-block px-3 py-1 rounded-full text-xs font-semibold border ${STATUS_STYLES[order.status]}`}
                           >
-                            {STATUS_LABELS[order.status]}
+                            {order.expired ? "Vencido" : STATUS_LABELS[order.status]}
                           </span>
+                          {order.status === "PENDING" && order.expiresAt && (
+                            <p
+                              className={`text-xs mt-1.5 ${
+                                order.expiresAt - now < 3 * 60 * 60_000 ? "text-red-400" : "text-zinc-500"
+                              }`}
+                            >
+                              {timeLeft(order.expiresAt, now)}
+                            </p>
+                          )}
                         </td>
                         <td className="p-4 text-center">
                           <select

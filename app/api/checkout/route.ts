@@ -1,9 +1,11 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { MercadoPagoConfig, Preference } from "mercadopago";
 import { createAdminClient } from "@/lib/supabase-admin";
-import { randomUUID } from "crypto";
+import { randomInt, randomUUID } from "crypto";
 import { CONSUMER_RIGHTS_HTML, mailLayout, notifyOwner, sendMail } from "@/lib/mail";
-import { cancelOrder, readOrder, type Supabase } from "@/lib/orders";
+import { expireOrders } from "@/lib/expiration";
+import { cancelOrder, closeIncomplete, readOrder, type Supabase } from "@/lib/orders";
+import { formatDeadline, parseDbDate, paymentDeadline, PAYMENT_WINDOW_MS } from "@/lib/payment-deadline";
 import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 import { MOCK_PRODUCTS } from "@/app/data/products";
 import { normalizeZip, quoteShipping } from "@/lib/shipping";
@@ -11,6 +13,8 @@ import { EMAIL_REGEX, escapeHtml, UUID_REGEX } from "@/lib/utils";
 
 const PAYMENT_METHODS = ["mercadopago", "transferencia", "efectivo"];
 const MAX_QUANTITY = 100; // por producto
+const EXPIRATION_WAIT_MS = 4_000; // lo máximo que una compra espera a que venzan otras
+const INCOMPLETE_AFTER_MS = 2 * 60_000; // más que lo que tarda en registrarse un pedido
 
 const catalog = new Map(MOCK_PRODUCTS.map((product) => [String(product.id), product]));
 
@@ -78,31 +82,56 @@ async function discardOrder(supabase: Supabase, orderId: string, updatedAt: stri
   return false;
 }
 
+// Libera el stock de los pedidos impagos antes de descontar el de esta compra. Si
+// falla o tarda, la compra sigue igual; lo que quedó empezado termina después de
+// responder, para no cortarlo a la mitad.
+async function expireBeforeCheckout(supabase: Supabase) {
+  const pass = expireOrders(supabase, { limit: 10, budgetMs: EXPIRATION_WAIT_MS }).catch((error) =>
+    console.error("Error al vencer pedidos impagos:", error)
+  );
+  after(() => pass);
+  await Promise.race([pass, new Promise((resolve) => setTimeout(resolve, EXPIRATION_WAIT_MS))]);
+}
+
+// Fecha como la documenta Mercado Pago, con la diferencia horaria explícita
+function mercadoPagoDate(date: number): string {
+  return new Date(date - 3 * 60 * 60_000).toISOString().replace("Z", "-03:00");
+}
+
 /**
  * Busca un pedido ya creado con el mismo id de intento (doble envío, o
  * reintento porque se perdió la respuesta).
  * - null: no existe. "busy": se está creando.
- * - "other": es de otra compra, o ya se canceló. No se informa nada de él.
- * - "pending" / "paid": es exactamente esta compra.
+ * - "other": es de otra compra, se canceló o venció. No se informa nada de él.
+ * - "pending" / "paid": es exactamente esta compra. `deadline` es hasta cuándo se puede pagar.
  */
 async function findAttempt(
   supabase: Supabase,
   order: Record<string, unknown> & { id: string },
   items: { id: string; price: number; quantity: number }[]
-): Promise<null | "busy" | "other" | "pending" | "paid"> {
+): Promise<{ attempt: null | "busy" | "other" | "pending" | "paid"; deadline?: number }> {
   const { data, error } = await supabase.from("Order").select("*").eq("id", order.id).single();
-  if (error?.code === "PGRST116") return null;
+  if (error?.code === "PGRST116") return { attempt: null };
   if (error) throw new Error(`No se pudo buscar el pedido: ${error.message}`);
 
   const sameOrder = Object.keys(order).every((key) => String(data[key] ?? "") === String(order[key] ?? ""));
-  if (!sameOrder || data.status === "CANCELLED") return "other";
+  const deadline = paymentDeadline(data);
+  if (!sameOrder || data.status === "CANCELLED" || (data.status === "PENDING" && deadline <= Date.now())) {
+    return { attempt: "other" };
+  }
 
   const { data: rows, error: rowsError } = await supabase
     .from("OrderItem")
     .select("productId, quantity, price")
     .eq("orderId", order.id);
   if (rowsError) throw new Error(`No se pudieron leer los items: ${rowsError.message}`);
-  if (rows.length === 0) return "busy";
+  if (rows.length === 0) {
+    const abandoned = Date.now() - parseDbDate(data.updatedAt) > INCOMPLETE_AFTER_MS;
+    if (data.status !== "PENDING" || !abandoned) return { attempt: "busy" };
+    // El proceso que lo estaba creando murió: lo cerramos para no trabar la compra
+    await closeIncomplete(supabase, data);
+    return { attempt: "other" };
+  }
 
   const sameItems =
     rows.length === items.length &&
@@ -112,19 +141,19 @@ async function findAttempt(
           String(row.productId) === item.id && row.quantity === item.quantity && Number(row.price) === item.price
       )
     );
-  if (!sameItems) return "other";
-  return data.status === "PENDING" ? "pending" : "paid";
+  if (!sameItems) return { attempt: "other" };
+  return { attempt: data.status === "PENDING" ? "pending" : "paid", deadline: deadline || undefined };
 }
 
 // Igual que findAttempt, pero le da tiempo a la otra request a terminar
 async function waitForAttempt(...args: Parameters<typeof findAttempt>) {
-  let attempt = await findAttempt(...args);
+  let found = await findAttempt(...args);
   // Si no aparece enseguida es que no había otra; si se está creando, esperamos más
-  for (let i = 0; (attempt === null && i < 3) || (attempt === "busy" && i < 10); i++) {
+  for (let i = 0; (found.attempt === null && i < 3) || (found.attempt === "busy" && i < 10); i++) {
     await new Promise((resolve) => setTimeout(resolve, 300));
-    attempt = await findAttempt(...args);
+    found = await findAttempt(...args);
   }
-  return attempt;
+  return found;
 }
 
 export async function POST(request: Request) {
@@ -249,7 +278,11 @@ export async function POST(request: Request) {
       totalAmount,
     };
 
-    let attempt = body.orderId ? await findAttempt(supabase, order, items) : null;
+    await expireBeforeCheckout(supabase);
+
+    let { attempt, deadline = Date.now() + PAYMENT_WINDOW_MS } = body.orderId
+      ? await findAttempt(supabase, order, items)
+      : { attempt: null };
     let created = false;
 
     if (attempt === null) {
@@ -282,7 +315,7 @@ export async function POST(request: Request) {
         }
 
         // Las últimas unidades pueden haberse ido en un doble envío de esta misma compra
-        attempt = body.orderId ? await waitForAttempt(supabase, order, items) : null;
+        if (body.orderId) ({ attempt, deadline = deadline } = await waitForAttempt(supabase, order, items));
         if (attempt === null) {
           const failedItem = items.find((item) => item.id === failedId);
           return NextResponse.json(
@@ -297,7 +330,9 @@ export async function POST(request: Request) {
 
     if (attempt === null) {
       // 2. Creamos el pedido en estado PENDING
-      const updatedAt = new Date().toISOString();
+      // Hasta 10 segundos antes, al azar: dos envíos duplicados que llegan en el mismo
+      // milisegundo no comparten fecha, y discardOrder no borra el pedido del otro
+      const updatedAt = new Date(Date.now() - randomInt(10_000)).toISOString();
       const { error: orderError } = await supabase
         .from("Order")
         .insert({ ...order, status: "PENDING", updatedAt });
@@ -306,7 +341,7 @@ export async function POST(request: Request) {
         // Otra request con el mismo id ganó la carrera: devolvemos lo que
         // descontó esta y seguimos con el pedido que ya existe
         await restoreStock(supabase, orderId, stockItems);
-        attempt = await waitForAttempt(supabase, order, items);
+        ({ attempt, deadline = deadline } = await waitForAttempt(supabase, order, items));
       } else if (orderError) {
         console.error("Error al crear el pedido:", orderError);
         const error = "No se pudo registrar el pedido. Intentá de nuevo.";
@@ -375,8 +410,8 @@ export async function POST(request: Request) {
         });
       }
 
-      try {
-        preference = await new Preference(client).create({
+      const createPreference = (offlinePayments: boolean) =>
+        new Preference(client).create({
           body: {
             items: mpItems,
             back_urls: {
@@ -387,7 +422,24 @@ export async function POST(request: Request) {
             auto_return: "approved",
             external_reference: orderId,
             notification_url: `${process.env.NEXT_PUBLIC_SITE_URL}/api/webhook/mercadopago`,
+            // El link vence junto con el pedido. El margen es por si los relojes difieren
+            expires: true,
+            expiration_date_from: mercadoPagoDate(Date.now() - 5 * 60_000),
+            expiration_date_to: mercadoPagoDate(deadline),
+            // Y también los cupones para pagar en efectivo
+            ...(offlinePayments
+              ? { date_of_expiration: mercadoPagoDate(deadline) }
+              : { payment_methods: { excluded_payment_types: [{ id: "ticket" }] } }),
           },
+        });
+
+      try {
+        preference = await createPreference(true).catch((error) => {
+          // Mercado Pago documenta un mínimo de 1 día para los cupones y a este
+          // pedido le queda menos: si lo rechaza por eso, seguimos sin cupones
+          if (error?.status !== 400) throw error;
+          console.error("Mercado Pago rechazó la preferencia con cupones:", error);
+          return createPreference(false);
         });
         if (!preference.init_point) throw new Error("La preferencia no trajo init_point");
       } catch (preferenceError) {
@@ -425,14 +477,17 @@ export async function POST(request: Request) {
       ? escapeHtml([shippingAddress, shippingCity, shippingProvince, `CP ${shippingZip}`].join(", "))
       : "";
 
+    const payBefore = `<strong style="color:#fff;">antes del ${formatDeadline(deadline)}</strong> (24 horas)`;
+    const expiry = "<p>Si no recibimos el pago dentro de ese plazo, el pedido se cancela y el stock se libera.</p>";
+
     const nextStep = {
-      mercadopago: "<p>Recibimos tu pedido. Cuando Mercado Pago apruebe el pago te mandamos otro mail.</p>",
+      mercadopago: `<p>Recibimos tu pedido. Tenés que pagarlo ${payBefore}. Cuando Mercado Pago apruebe el pago te mandamos otro mail.</p>${expiry}`,
       transferencia: `
-        <p>Recibimos tu pedido. Para completarlo, transferí el total a esta cuenta:</p>
+        <p>Recibimos tu pedido. Para completarlo, transferí el total ${payBefore} a esta cuenta:</p>
         ${line(`Alias: ${strong(BANK_ALIAS)}<br>CVU: ${strong(BANK_CVU)}<br>Titular: ${strong(BANK_HOLDER)}`)}
-        <p>Después enviá el comprobante junto con el número de pedido para que confirmemos tu compra.</p>`,
-      efectivo:
-        "<p>Recibimos tu pedido. Pagás en efectivo cuando pases a retirarlo por el local. Te vamos a contactar por email para coordinar el retiro.</p>",
+        <p>Después enviá el comprobante junto con el número de pedido para que confirmemos tu compra.</p>
+        ${expiry}`,
+      efectivo: `<p>Recibimos tu pedido. Pagás en efectivo cuando pases a retirarlo por el local, ${payBefore}. Te vamos a contactar por email para coordinar el retiro.</p>${expiry}`,
     }[paymentMethod as "mercadopago" | "transferencia" | "efectivo"];
 
     await sendMail(
@@ -468,6 +523,11 @@ export async function POST(request: Request) {
             line(`Número de pedido: ${strong(orderId)}`) +
               line(`Cliente: ${strong(escapeHtml(customerName))} (${escapeHtml(customerEmail)})`) +
               line(`Método de pago: ${strong(paymentMethod)}`) +
+              line(
+                paymentMethod === "mercadopago"
+                  ? `Vence el ${formatDeadline(deadline)} si Mercado Pago no aprueba el pago.`
+                  : `Vence el ${formatDeadline(deadline)}: si recibís el pago antes, marcalo como pagado en el panel.`
+              ) +
               (shipping
                 ? line(`Envío a: ${shippingLine}`) +
                   line(
@@ -488,7 +548,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       preference
         ? { id: preference.id, init_point: preference.init_point, orderId }
-        : { success: true, orderId, paymentMethod, totalAmount }
+        : { success: true, orderId, paymentMethod, totalAmount, expiresAt: deadline }
     );
   } catch (error) {
     console.error("Error inesperado en el checkout:", error);

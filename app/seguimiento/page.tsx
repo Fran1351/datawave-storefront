@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { CONTACT_EMAIL } from "@/lib/contact";
+import { formatDeadline } from "@/lib/payment-deadline";
 
 type OrderStatus = "PENDING" | "PAID" | "CANCELLED";
 
@@ -15,6 +17,8 @@ type OrderItem = {
 type OrderResult = {
   id: string;
   status: OrderStatus;
+  expired: boolean; // se canceló porque pasó el plazo sin pago
+  expiresAt: number | null; // hasta cuándo se puede pagar
   customerName: string;
   paymentMethod: string;
   totalAmount: number;
@@ -139,9 +143,38 @@ export default function OrderTrackingPage() {
                     : "bg-amber-500/10 text-amber-400 border-amber-500/30"
                 }`}
               >
-                {STATUS_LABELS[order.status]}
+                {order.expired ? "Vencido" : STATUS_LABELS[order.status]}
               </span>
             </div>
+
+            {(order.expired || order.expiresAt) && (
+              <p
+                className={`text-sm border rounded-2xl p-4 ${
+                  order.expired
+                    ? "text-red-200 border-red-500/30 bg-red-500/10"
+                    : "text-amber-200 border-amber-500/30 bg-amber-500/10"
+                }`}
+              >
+                {order.expired ? (
+                  <>
+                    No recibimos el pago dentro de las 24 horas, así que el pedido se canceló y el stock se
+                    liberó. Si ya pagaste, no pagues de nuevo: escribinos a {CONTACT_EMAIL} con el número de
+                    pedido. Si no, podés volver a hacer la compra.
+                  </>
+                ) : order.expiresAt! > Date.now() ? (
+                  <>
+                    Tenés tiempo de pagar hasta el <strong>{formatDeadline(order.expiresAt!)}</strong>. Si no
+                    recibimos el pago dentro de ese plazo, el pedido se cancela y el stock se libera.
+                  </>
+                ) : (
+                  <>
+                    El plazo para pagar terminó el {formatDeadline(order.expiresAt!)}. Si ya pagaste, no pagues
+                    de nuevo: estamos esperando la confirmación. Ante cualquier duda, escribinos a{" "}
+                    {CONTACT_EMAIL}.
+                  </>
+                )}
+              </p>
+            )}
 
             {/* Timeline simple */}
             {order.status !== "CANCELLED" && (
