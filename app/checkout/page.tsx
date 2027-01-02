@@ -18,7 +18,7 @@ interface ShippingQuote {
 }
 
 export default function CheckoutPage() {
-  const { cart, totalPrice, clearCart, syncCart } = useCart();
+  const { cart, totalPrice, clearCart, syncCart, limitError, limitNotice } = useCart();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("mercadopago");
   const [confirmedOrder, setConfirmedOrder] = useState<{
@@ -478,6 +478,15 @@ export default function CheckoutPage() {
             </div>
           </section>
 
+          {(limitError || limitNotice) && (
+            <p role="status" className="text-sm text-amber-200 border border-amber-500/30 bg-amber-500/10 rounded-2xl p-4">
+              {limitError || limitNotice}{" "}
+              <Link href="/carrito" className="text-cyan-400 hover:underline">
+                Ver carrito
+              </Link>
+            </p>
+          )}
+
           {/* Plazo para pagar */}
           <p className="text-sm text-amber-200 leading-relaxed border border-amber-500/30 bg-amber-500/10 rounded-2xl p-4">
             <strong>
@@ -512,7 +521,7 @@ export default function CheckoutPage() {
           {/* Botón de Pago */}
           <button
             type="submit"
-            disabled={isSubmitting || (requiresShipping && !shippingQuote)}
+            disabled={isSubmitting || !!limitError || (requiresShipping && !shippingQuote)}
             className="w-full bg-gradient-to-r from-cyan-400 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-black font-extrabold py-4 rounded-full text-sm transition duration-300 hover:shadow-[0_0_25px_rgba(6,182,212,0.5)] active:scale-98 disabled:opacity-50 flex items-center justify-center gap-2"
           >
             {isSubmitting

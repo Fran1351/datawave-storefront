@@ -4,7 +4,8 @@
 export const PAYMENT_WINDOW_MS = 24 * 60 * 60_000;
 
 /**
- * Espera extra si Mercado Pago tiene un pago en proceso (un cupón ya pagado o una
+ * Espera extra si Mercado Pago tiene un pago aprobado por otro importe, para que el
+ * dueño lo resuelva, o uno en proceso (un cupón ya pagado o una
  * revisión, que según su documentación tarda hasta 2 días hábiles; 4 días corridos
  * en total cubren un fin de semana).
  */

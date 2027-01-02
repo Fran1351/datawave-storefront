@@ -6,6 +6,7 @@ import { useCart } from "@/app/context/CartContext";
 import { useToast } from "@/app/context/ToastContext";
 import { usePricing } from "@/app/hooks/usePricing";
 import { useStock } from "@/app/hooks/useStock";
+import { MAX_PER_PRODUCT } from "@/lib/purchase-limits";
 import { formatPrice } from "@/lib/utils";
 
 export default function ProductActions({ product }: { product: Product }) {
@@ -18,7 +19,7 @@ export default function ProductActions({ product }: { product: Product }) {
 
   const { finalPrice, hasPromo } = usePricing(Number(product.id), Number(product.price));
   const { stock, hasStock } = useStock(Number(product.id), Number(product.stock ?? 0));
-  const maxStock = stock || 1;
+  const maxStock = Math.min(stock || 1, MAX_PER_PRODUCT);
 
   const productName = product.name || "este producto";
   const whatsappNumber = process.env.NEXT_PUBLIC_WHATSAPP_NUMBER;
@@ -32,13 +33,21 @@ export default function ProductActions({ product }: { product: Product }) {
   const handleAddToCart = () => {
     if (!hasStock) return;
 
-    for (let i = 0; i < quantity; i++) {
-      addToCart({ ...product, price: finalPrice });
+    let count = 0;
+    while (count < quantity && addToCart({ ...product, price: finalPrice })) count++;
+
+    if (count === 0) {
+      showToast(`No podés sumar más ${productName}: llegaste al stock disponible o al máximo por compra`);
+      return;
     }
     setAdded(true);
     setTimeout(() => setAdded(false), 2000);
 
-    showToast(`${productName} agregado al carrito`);
+    showToast(
+      count < quantity
+        ? `Agregamos ${count} de ${quantity}: llegaste al stock disponible o al máximo por compra`
+        : `${productName} agregado al carrito`
+    );
     openCart();
   };
 
@@ -93,6 +102,9 @@ export default function ProductActions({ product }: { product: Product }) {
                 +
               </button>
             </div>
+            {quantity >= MAX_PER_PRODUCT && (
+              <span className="text-xs text-amber-300">Máximo {MAX_PER_PRODUCT} por compra</span>
+            )}
           </div>
         )}
 

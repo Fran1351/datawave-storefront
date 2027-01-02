@@ -54,7 +54,7 @@ export default function AddToCartButton({ product }: AddToCartButtonProps) {
     const success = addToCart({ ...product, stock: currentStock });
 
     if (!success) {
-      showToast("No hay más stock disponible");
+      showToast("No podés sumar más: llegaste al stock disponible o al máximo por compra");
       return;
     }
 

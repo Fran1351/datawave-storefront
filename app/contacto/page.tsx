@@ -77,6 +77,7 @@ export default function ContactoPage() {
                 name="name"
                 type="text"
                 required
+                maxLength={100}
                 disabled={status === "loading"}
                 value={form.name}
                 onChange={handleChange}
@@ -94,6 +95,7 @@ export default function ContactoPage() {
                 name="email"
                 type="email"
                 required
+                maxLength={254}
                 disabled={status === "loading"}
                 value={form.email}
                 onChange={handleChange}
@@ -110,6 +112,7 @@ export default function ContactoPage() {
                 id="message"
                 name="message"
                 required
+                maxLength={5000}
                 rows={5}
                 disabled={status === "loading"}
                 value={form.message}

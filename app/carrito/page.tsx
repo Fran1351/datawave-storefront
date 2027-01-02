@@ -3,9 +3,12 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useCart } from "@/app/context/CartContext";
+import { useToast } from "@/app/context/ToastContext";
+import { MAX_PER_PRODUCT } from "@/lib/purchase-limits";
 
 export default function CartPage() {
-  const { cart, removeFromCart, updateQuantity, clearCart, totalPrice } = useCart();
+  const { cart, removeFromCart, updateQuantity, clearCart, totalPrice, limitError, limitNotice } = useCart();
+  const { showToast } = useToast();
 
   // Formatear precio numérico a moneda local
   const formatPrice = (amount: number) => {
@@ -74,6 +77,9 @@ export default function CartPage() {
                     <div>
                       <h3 className="font-bold text-lg">{item.name}</h3>
                       <p className="text-zinc-400 text-sm">{formatPrice(Number(item.price))}</p>
+                      {item.quantity >= MAX_PER_PRODUCT && (
+                        <p className="text-amber-300 text-xs mt-1">Máximo {MAX_PER_PRODUCT} unidades por compra</p>
+                      )}
                     </div>
                   </div>
 
@@ -91,7 +97,11 @@ export default function CartPage() {
                         {item.quantity}
                       </span>
                       <button
-                        onClick={() => updateQuantity(item.id, item.quantity + 1)}
+                        onClick={() => {
+                          if (!updateQuantity(item.id, item.quantity + 1)) {
+                            showToast("Llegaste al máximo de unidades disponibles para una compra");
+                          }
+                        }}
                         className="px-3 py-1 text-zinc-400 hover:text-white transition"
                         aria-label="Aumentar cantidad"
                       >
@@ -166,6 +176,12 @@ export default function CartPage() {
                   <span className="text-xl">{formatPrice(totalPrice)}</span>
                 </div>
               </div>
+
+              {(limitError || limitNotice) && (
+                <p role="status" className="mt-6 text-sm text-amber-200 border border-amber-500/30 bg-amber-500/10 rounded-2xl p-4">
+                  {limitError || limitNotice}
+                </p>
+              )}
 
               <Link
                 href="/checkout"

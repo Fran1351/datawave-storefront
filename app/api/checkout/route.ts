@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { MercadoPagoConfig, Preference } from "mercadopago";
 import { createAdminClient } from "@/lib/supabase-admin";
 import { randomInt, randomUUID } from "crypto";
+import { CONTACT_EMAIL } from "@/lib/contact";
 import { CONSUMER_RIGHTS_HTML, mailLayout, notifyOwner, sendMail } from "@/lib/mail";
 import { expireOrders } from "@/lib/expiration";
 import { cancelOrder, closeIncomplete, readOrder, type Supabase } from "@/lib/orders";
@@ -9,12 +10,21 @@ import { formatDeadline, parseDbDate, paymentDeadline, PAYMENT_WINDOW_MS } from 
 import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 import { MOCK_PRODUCTS } from "@/app/data/products";
 import { normalizeZip, quoteShipping } from "@/lib/shipping";
+import { MAX_PRODUCTS, purchaseLimitError } from "@/lib/purchase-limits";
+import { clientKey, createLimiter } from "@/lib/request-limits";
 import { EMAIL_REGEX, escapeHtml, UUID_REGEX } from "@/lib/utils";
 
 const PAYMENT_METHODS = ["mercadopago", "transferencia", "efectivo"];
-const MAX_QUANTITY = 100; // por producto
 const EXPIRATION_WAIT_MS = 4_000; // lo máximo que una compra espera a que venzan otras
+const COUPON_MARGIN_MS = 10 * 60_000;
+const EXPIRATION_EVERY_MS = 60_000;
 const INCOMPLETE_AFTER_MS = 2 * 60_000; // más que lo que tarda en registrarse un pedido
+
+// Pedidos sin pagar que puede tener un mismo email. Cada uno reserva stock.
+const MAX_UNPAID_PER_HOUR = 5;
+const MAX_UNPAID_PER_DAY = 10;
+// Por IP es más alto: en redes de celular o de oficina la comparten muchas personas
+const allowNewOrder = createLimiter(20, 10 * 60_000);
 
 const catalog = new Map(MOCK_PRODUCTS.map((product) => [String(product.id), product]));
 
@@ -82,10 +92,53 @@ async function discardOrder(supabase: Supabase, orderId: string, updatedAt: stri
   return false;
 }
 
-// Libera el stock de los pedidos impagos antes de descontar el de esta compra. Si
-// falla o tarda, la compra sigue igual; lo que quedó empezado termina después de
-// responder, para no cortarlo a la mitad.
+/**
+ * Dice si este email ya llegó al tope de pedidos sin pagar. Con `orderId`, si ese
+ * pedido recién creado es uno de los que sobran: en una ráfaga simultánea todas las
+ * requests pasan el primer control antes de que exista ningún pedido.
+ * Si no se puede consultar, la compra sigue.
+ */
+async function hasTooManyUnpaid(supabase: Supabase, email: string, orderId?: string): Promise<boolean> {
+  const now = Date.now();
+  const { data, error } = await supabase
+    .from("Order")
+    .select("id, createdAt")
+    .eq("status", "PENDING")
+    // Sin distinguir mayúsculas; "_" y "%" son comodines y van escapados
+    .ilike("customerEmail", email.replace(/[\\%_]/g, "\\$&"))
+    .gte("createdAt", new Date(now - PAYMENT_WINDOW_MS).toISOString())
+    .order("createdAt", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(100);
+  if (error) {
+    console.error("No se pudo revisar el límite de pedidos:", error);
+    return false;
+  }
+
+  const position = data.findIndex((row) => row.id === orderId);
+  const previous = position < 0 ? data : data.slice(0, position);
+  const lastHour = previous.filter((row) => now - parseDbDate(row.createdAt) < 60 * 60_000);
+  return previous.length >= MAX_UNPAID_PER_DAY || lastHour.length >= MAX_UNPAID_PER_HOUR;
+}
+
+function tooManyOrders() {
+  return NextResponse.json(
+    {
+      error: `Se hicieron varios pedidos sin pagar en poco tiempo. Pagá alguno de los que ya hiciste o volvé a intentar en una hora. Si necesitás ayuda, escribinos a ${CONTACT_EMAIL}.`,
+    },
+    { status: 429 }
+  );
+}
+
+let lastExpiration = 0; // en esta instancia
+
+// Libera el stock de los pedidos impagos antes de descontar el de esta compra, como
+// mucho una vez por minuto. Si falla o tarda, la compra sigue igual; lo que quedó
+// empezado termina después de responder, para no cortarlo a la mitad.
 async function expireBeforeCheckout(supabase: Supabase) {
+  if (Date.now() - lastExpiration < EXPIRATION_EVERY_MS) return;
+  lastExpiration = Date.now();
+
   const pass = expireOrders(supabase, { limit: 10, budgetMs: EXPIRATION_WAIT_MS }).catch((error) =>
     console.error("Error al vencer pedidos impagos:", error)
   );
@@ -170,6 +223,9 @@ export async function POST(request: Request) {
     if (!Array.isArray(requestedItems) || requestedItems.length === 0) {
       return badRequest("No hay items en el carrito para procesar el pago.");
     }
+    if (requestedItems.length > MAX_PRODUCTS) {
+      return badRequest(`Podés llevar hasta ${MAX_PRODUCTS} productos distintos por compra. Sacá algunos de tu carrito.`);
+    }
     if (!PAYMENT_METHODS.includes(paymentMethod)) {
       return badRequest("El medio de pago no es válido.");
     }
@@ -218,7 +274,7 @@ export async function POST(request: Request) {
 
       const id = String(product.id);
       const quantity = (quantities.get(id) ?? 0) + requested.quantity;
-      if (!Number.isInteger(requested.quantity) || requested.quantity < 1 || quantity > MAX_QUANTITY) {
+      if (!Number.isInteger(requested.quantity) || requested.quantity < 1) {
         return NextResponse.json(
           { error: `La cantidad de "${product.name}" no es válida. Corregila en tu carrito.` },
           { status: 400 }
@@ -233,6 +289,8 @@ export async function POST(request: Request) {
       const { name, price } = catalog.get(id)!;
       return { id, name, price, quantity };
     });
+    const limitError = purchaseLimitError(items);
+    if (limitError) return badRequest(limitError);
 
     // El envío se vuelve a cotizar acá. El retiro en local no tiene costo.
     const shipping = shippingZip ? await quoteShipping(shippingZip) : null;
@@ -286,6 +344,11 @@ export async function POST(request: Request) {
     let created = false;
 
     if (attempt === null) {
+      // Solo para pedidos nuevos: reintentar uno que ya existe no cuenta
+      if (!allowNewOrder(clientKey(request)) || (await hasTooManyUnpaid(supabase, customerEmail))) {
+        return tooManyOrders();
+      }
+
       // 1. Descontamos el stock ANTES de crear el pedido, todo en una sola
       // transacción atómica (ver supabase-stock-functions.sql). Si algún
       // producto no tiene stock suficiente, no se crea el pedido.
@@ -332,10 +395,11 @@ export async function POST(request: Request) {
       // 2. Creamos el pedido en estado PENDING
       // Hasta 10 segundos antes, al azar: dos envíos duplicados que llegan en el mismo
       // milisegundo no comparten fecha, y discardOrder no borra el pedido del otro
-      const updatedAt = new Date(Date.now() - randomInt(10_000)).toISOString();
+      const createdAt = Date.now();
+      const updatedAt = new Date(createdAt - randomInt(10_000)).toISOString();
       const { error: orderError } = await supabase
         .from("Order")
-        .insert({ ...order, status: "PENDING", updatedAt });
+        .insert({ ...order, status: "PENDING", createdAt: new Date(createdAt).toISOString(), updatedAt });
 
       if (orderError?.code === "23505") {
         // Otra request con el mismo id ganó la carrera: devolvemos lo que
@@ -351,6 +415,9 @@ export async function POST(request: Request) {
         else if (!(await discardOrder(supabase, orderId, updatedAt, stockItems))) return newAttempt(error, 500);
         // Mismo id en el próximo intento: si otra request creó el pedido, lo encuentra
         return NextResponse.json({ error }, { status: 500 });
+      } else if (await hasTooManyUnpaid(supabase, customerEmail, orderId)) {
+        await discardOrder(supabase, orderId, updatedAt, stockItems);
+        return tooManyOrders();
       } else {
         // 3. Creamos los items del pedido
         const { error: itemsError } = await supabase.from("OrderItem").insert(
@@ -370,6 +437,7 @@ export async function POST(request: Request) {
         }
         attempt = "pending";
         created = true;
+        deadline = createdAt + PAYMENT_WINDOW_MS;
       }
     }
 
@@ -410,6 +478,10 @@ export async function POST(request: Request) {
         });
       }
 
+      // Mercado Pago documenta un mínimo de 1 día para los cupones, contado desde que
+      // se emiten: en un pedido nuevo les damos unos minutos más que al link
+      const couponDeadline = created ? Date.now() + PAYMENT_WINDOW_MS + COUPON_MARGIN_MS : deadline;
+
       const createPreference = (offlinePayments: boolean) =>
         new Preference(client).create({
           body: {
@@ -428,15 +500,15 @@ export async function POST(request: Request) {
             expiration_date_to: mercadoPagoDate(deadline),
             // Y también los cupones para pagar en efectivo
             ...(offlinePayments
-              ? { date_of_expiration: mercadoPagoDate(deadline) }
+              ? { date_of_expiration: mercadoPagoDate(couponDeadline) }
               : { payment_methods: { excluded_payment_types: [{ id: "ticket" }] } }),
           },
         });
 
       try {
         preference = await createPreference(true).catch((error) => {
-          // Mercado Pago documenta un mínimo de 1 día para los cupones y a este
-          // pedido le queda menos: si lo rechaza por eso, seguimos sin cupones
+          // A un pedido que ya existía le queda menos de 1 día: si lo rechaza por
+          // eso, seguimos sin cupones
           if (error?.status !== 400) throw error;
           console.error("Mercado Pago rechazó la preferencia con cupones:", error);
           return createPreference(false);

@@ -108,9 +108,7 @@ async function handleApproved(supabase: Supabase, orderId: string, paymentId: st
       );
     }
 
-    // Un pago aprobado solo vale si es por el importe y la moneda del pedido
-    const sameAmount = Math.abs(Number(info.transaction_amount) - Number(order.totalAmount)) < 0.01;
-    if (!sameAmount || info.currency_id !== "ARS") {
+    if (!matchesTotal(info, order)) {
       return mustNotify(
         "pago aprobado que no coincide con el pedido",
         [
@@ -118,7 +116,7 @@ async function handleApproved(supabase: Supabase, orderId: string, paymentId: st
           `Pago: ${paymentId}`,
           `Pagado: ${info.transaction_amount} ${info.currency_id}`,
           `Total del pedido: ${order.totalAmount} ARS`,
-          "No cambiamos el estado del pedido.",
+          "No cambiamos el estado del pedido. Esa plata ya la cobraste: devolvela o, si está bien, marcá el pedido como pagado en el panel. Si sigue pendiente a los 4 días de creado, se cancela y se libera el stock.",
         ],
         `pago-distinto-${orderId}-${paymentId}`
       );
@@ -225,6 +223,15 @@ async function handleRejected(supabase: Supabase, orderId: string, paymentId: st
     return;
   }
   throw new Error(`El pedido ${orderId} cambió demasiadas veces`);
+}
+
+/** Un pago aprobado solo vale si es por el importe y la moneda del pedido. */
+export function matchesTotal(
+  payment: { transaction_amount?: number; currency_id?: string },
+  order: { totalAmount: number }
+): boolean {
+  const sameAmount = Math.abs(Number(payment.transaction_amount) - Number(order.totalAmount)) < 0.01;
+  return sameAmount && payment.currency_id === "ARS";
 }
 
 /** Aviso al dueño que es lo único que hay para hacer: si falla, que Mercado Pago reintente. */

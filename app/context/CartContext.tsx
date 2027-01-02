@@ -1,7 +1,8 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, ReactNode } from "react";
 import { Product } from "@/app/types/product";
+import { MAX_PER_PRODUCT, MAX_PRODUCTS, MAX_UNITS, purchaseLimitError } from "@/lib/purchase-limits";
 
 type CartItem = Product & {
   quantity: number;
@@ -16,6 +17,8 @@ interface CartContextType {
   syncCart: (items: Pick<Product, "id" | "name" | "price">[]) => void;
   totalPrice: number;
   totalItems: number;
+  limitError: string | null; // si supera un tope de compra
+  limitNotice: string | null; // si recortamos un carrito guardado
   isCartOpen: boolean;
   openCart: () => void;
   closeCart: () => void;
@@ -55,14 +58,30 @@ function parseSavedCart(saved: unknown): CartItem[] {
 }
 
 export function CartProvider({ children }: { children: ReactNode }) {
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCartState] = useState<CartItem[]>([]);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
+
+  // El estado recién cambia en el próximo render. La ref tiene siempre el último
+  // carrito, para saber en el momento si un cambio entró en los topes
+  const cartRef = useRef<CartItem[]>([]);
+  const setCart = (change: CartItem[] | ((prevCart: CartItem[]) => CartItem[])) => {
+    cartRef.current = typeof change === "function" ? change(cartRef.current) : change;
+    setCartState(cartRef.current);
+  };
   const [isCartOpen, setIsCartOpen] = useState(false);
 
   useEffect(() => {
     const savedCart = localStorage.getItem("datawave-cart");
     if (savedCart) {
       try {
-        setCart(parseSavedCart(JSON.parse(savedCart)));
+        const saved = parseSavedCart(JSON.parse(savedCart));
+        // Un carrito anterior a los topes puede tener más unidades: las bajamos y avisamos
+        if (saved.some((item) => item.quantity > MAX_PER_PRODUCT)) {
+          setLimitNotice(
+            `Podés llevar hasta ${MAX_PER_PRODUCT} unidades de cada producto por compra. Ajustamos las cantidades de tu carrito: revisalas antes de seguir.`
+          );
+        }
+        setCart(saved.map((item) => ({ ...item, quantity: Math.min(item.quantity, MAX_PER_PRODUCT) })));
       } catch (e) {
         console.error("Error al cargar el carrito", e);
       }
@@ -73,16 +92,22 @@ export function CartProvider({ children }: { children: ReactNode }) {
     localStorage.setItem("datawave-cart", JSON.stringify(cart));
   }, [cart]);
 
-  // Devuelve true si pudo agregar, false si chocó con el límite de stock
+  // Devuelve true si pudo agregar, false si chocó con el stock o con un tope de compra
   const addToCart = (product: Product): boolean => {
     const stock = Number(product.stock ?? 0);
     let added = true;
 
     setCart((prevCart) => {
+      const units = prevCart.reduce((acc, item) => acc + item.quantity, 0);
+      if (units >= MAX_UNITS) {
+        added = false;
+        return prevCart;
+      }
+
       const existing = prevCart.find((item) => String(item.id) === String(product.id));
 
       if (existing) {
-        if (existing.quantity >= stock) {
+        if (existing.quantity >= Math.min(stock, MAX_PER_PRODUCT)) {
           added = false;
           return prevCart;
         }
@@ -93,7 +118,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         );
       }
 
-      if (stock <= 0) {
+      if (stock <= 0 || prevCart.length >= MAX_PRODUCTS) {
         added = false;
         return prevCart;
       }
@@ -105,35 +130,45 @@ export function CartProvider({ children }: { children: ReactNode }) {
   };
 
   const removeFromCart = (id: string | number) => {
+    setLimitNotice(null);
     setCart((prevCart) => prevCart.filter((item) => String(item.id) !== String(id)));
   };
 
-  // Devuelve true si pudo aplicar la cantidad pedida, false si la topeó al stock disponible
+  // Devuelve true si pudo aplicar la cantidad pedida, false si la topeó al stock o a los topes de compra
   const updateQuantity = (id: string | number, quantity: number): boolean => {
     if (quantity <= 0) {
       removeFromCart(id);
       return true;
     }
 
-    let withinStock = true;
+    setLimitNotice(null);
+    let applied = true;
+    const units = cartRef.current.reduce((acc, item) => acc + item.quantity, 0);
 
     setCart((prevCart) =>
       prevCart.map((item) => {
         if (String(item.id) !== String(id)) return item;
-        const stock = Number(item.stock ?? 0);
-        if (quantity > stock) {
-          withinStock = false;
-          // Bajar la cantidad siempre se puede; subirla, hasta el stock. Nunca queda en 0
-          return { ...item, quantity: Math.min(quantity, Math.max(stock, item.quantity)) };
+        const available = Math.min(
+          Number(item.stock ?? 0),
+          MAX_PER_PRODUCT,
+          item.quantity + MAX_UNITS - units
+        );
+        if (quantity > available) {
+          // Bajar la cantidad siempre se puede; subirla, hasta lo disponible. Nunca queda en 0
+          applied = quantity < item.quantity;
+          return { ...item, quantity: Math.min(quantity, Math.max(available, item.quantity)) };
         }
         return { ...item, quantity };
       })
     );
 
-    return withinStock;
+    return applied;
   };
 
-  const clearCart = () => setCart([]);
+  const clearCart = () => {
+    setLimitNotice(null);
+    setCart([]);
+  };
 
   // Actualiza un carrito viejo con los nombres y precios vigentes que devuelve
   // el servidor, y saca los productos que ya no están en el catálogo
@@ -153,6 +188,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const totalItems = cart.reduce((acc, item) => acc + item.quantity, 0);
 
+  const limitError = purchaseLimitError(cart);
+
   const openCart = () => setIsCartOpen(true);
   const closeCart = () => setIsCartOpen(false);
 
@@ -167,6 +204,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
         syncCart,
         totalPrice,
         totalItems,
+        limitError,
+        limitNotice,
         isCartOpen,
         openCart,
         closeCart,

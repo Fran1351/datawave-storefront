@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import nodemailer from "nodemailer";
+import { EMAIL_REGEX, escapeHtml } from "@/lib/utils";
 
 export async function POST(req: NextRequest) {
   try {
-    const { name, email, message } = await req.json();
+    const body = await req.json().catch(() => null);
+    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const name = text(body?.name).replace(/\s+/g, " ");
+    const email = text(body?.email);
+    const message = text(body?.message);
 
     if (!name || !email || !message) {
       return NextResponse.json(
@@ -12,9 +17,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validación básica de email
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (name.length > 100 || email.length > 254 || message.length > 5000) {
+      return NextResponse.json(
+        { error: "El mensaje es demasiado largo: hasta 100 caracteres para el nombre y 5000 para el mensaje." },
+        { status: 400 }
+      );
+    }
+
+    if (!EMAIL_REGEX.test(email)) {
       return NextResponse.json(
         { error: "El email no es válido." },
         { status: 400 }
@@ -30,7 +40,7 @@ export async function POST(req: NextRequest) {
     });
 
     await transporter.sendMail({
-      from: `"${name}" <${process.env.GMAIL_USER}>`, // Gmail exige que el "from" sea tu propia cuenta
+      from: { name, address: process.env.GMAIL_USER || "" }, // Gmail exige que el "from" sea tu propia cuenta
       replyTo: email, // así al responder el mail le contestás directo al cliente
       to: process.env.CONTACT_TO_EMAIL || process.env.GMAIL_USER,
       subject: `Nuevo mensaje de contacto — ${name}`,
@@ -38,10 +48,10 @@ export async function POST(req: NextRequest) {
       html: `
         <div style="font-family: sans-serif; line-height: 1.6;">
           <h2>Nuevo mensaje desde el formulario de contacto</h2>
-          <p><strong>Nombre:</strong> ${name}</p>
-          <p><strong>Email:</strong> ${email}</p>
+          <p><strong>Nombre:</strong> ${escapeHtml(name)}</p>
+          <p><strong>Email:</strong> ${escapeHtml(email)}</p>
           <p><strong>Mensaje:</strong></p>
-          <p>${message.replace(/\n/g, "<br/>")}</p>
+          <p>${escapeHtml(message).replace(/\n/g, "<br/>")}</p>
         </div>
       `,
     });

@@ -1,11 +1,9 @@
 import { NextResponse } from "next/server";
-import { createHash, timingSafeEqual } from "crypto";
 import { createAdminClient } from "@/lib/supabase-admin";
 import { expireOrders, notifyManualPayments } from "@/lib/expiration";
+import { safeEqual } from "@/lib/request-limits";
 
 export const maxDuration = 60;
-
-const hash = (text: string) => createHash("sha256").update(text).digest();
 
 /** Vercel manda "Authorization: Bearer <CRON_SECRET>". Sin la variable no entra nadie. */
 function isAuthorized(request: Request): boolean {
@@ -14,7 +12,7 @@ function isAuthorized(request: Request): boolean {
     console.error("Falta CRON_SECRET en las variables de entorno: el cron de vencimientos no corre");
     return false;
   }
-  return timingSafeEqual(hash(request.headers.get("authorization") ?? ""), hash(`Bearer ${secret}`));
+  return safeEqual(request.headers.get("authorization") ?? "", `Bearer ${secret}`);
 }
 
 // Pasada diaria de vencimientos (ver vercel.json)
@@ -23,7 +21,7 @@ export async function GET(request: Request) {
 
   const supabase = createAdminClient();
   const [expiration, reminder] = await Promise.allSettled([
-    expireOrders(supabase, { limit: 200, budgetMs: 40_000 }),
+    expireOrders(supabase, { limit: 5_000, budgetMs: 40_000, daily: true }),
     notifyManualPayments(supabase),
   ]);
 

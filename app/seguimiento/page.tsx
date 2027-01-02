@@ -168,9 +168,9 @@ export default function OrderTrackingPage() {
                   </>
                 ) : (
                   <>
-                    El plazo para pagar terminó el {formatDeadline(order.expiresAt!)}. Si ya pagaste, no pagues
-                    de nuevo: estamos esperando la confirmación. Ante cualquier duda, escribinos a{" "}
-                    {CONTACT_EMAIL}.
+                    El plazo para pagar terminó el {formatDeadline(order.expiresAt!)}. Si no recibimos el pago, el
+                    pedido se va a cancelar. Si ya pagaste, no pagues de nuevo: escribinos a {CONTACT_EMAIL} con
+                    el número de pedido.
                   </>
                 )}
               </p>

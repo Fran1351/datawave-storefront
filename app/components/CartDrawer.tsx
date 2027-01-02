@@ -19,7 +19,7 @@ interface CartDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   items: CartItem[];
-  onUpdateQuantity: (id: string | number, qty: number) => void;
+  onUpdateQuantity: (id: string | number, qty: number) => boolean;
 }
 
 export function CartDrawer({ isOpen, onClose, items, onUpdateQuantity }: CartDrawerProps) {
@@ -103,8 +103,12 @@ export function CartDrawer({ isOpen, onClose, items, onUpdateQuantity }: CartDra
                         </span>
                         <button
                           onClick={() => {
-                            onUpdateQuantity(item.id, Number(item.quantity) + 1);
-                            showToast("Cantidad actualizada");
+                            const updated = onUpdateQuantity(item.id, Number(item.quantity) + 1);
+                            showToast(
+                              updated
+                                ? "Cantidad actualizada"
+                                : "Llegaste al máximo de unidades disponibles para una compra"
+                            );
                           }}
                           className="border border-zinc-700 text-zinc-300 px-2 py-0.5 rounded text-xs hover:border-cyan-500/50 hover:text-cyan-400 transition-colors"
                         >
