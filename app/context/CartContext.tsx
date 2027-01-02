@@ -13,6 +13,7 @@ interface CartContextType {
   removeFromCart: (id: string | number) => void;
   updateQuantity: (id: string | number, quantity: number) => boolean;
   clearCart: () => void;
+  syncCart: (items: Pick<Product, "id" | "name" | "price">[]) => void;
   totalPrice: number;
   totalItems: number;
   isCartOpen: boolean;
@@ -102,6 +103,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const clearCart = () => setCart([]);
 
+  // Actualiza un carrito viejo con los nombres y precios vigentes que devuelve
+  // el servidor, y saca los productos que ya no están en el catálogo
+  const syncCart = (items: Pick<Product, "id" | "name" | "price">[]) => {
+    setCart((prevCart) =>
+      prevCart.flatMap((item) => {
+        const current = items.find((i) => String(i.id) === String(item.id));
+        return current ? [{ ...item, name: current.name, price: current.price }] : [];
+      })
+    );
+  };
+
   const totalPrice = cart.reduce((acc, item) => {
     const priceNum = typeof item.price === "number" ? item.price : 0;
     return acc + priceNum * item.quantity;
@@ -120,6 +132,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         removeFromCart,
         updateQuantity,
         clearCart,
+        syncCart,
         totalPrice,
         totalItems,
         isCartOpen,

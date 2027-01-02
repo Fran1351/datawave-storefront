@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { MercadoPagoConfig, Payment } from "mercadopago";
 import { createAdminClient } from "@/lib/supabase-admin";
 import { getResend } from "@/lib/resend";
+import { escapeHtml } from "@/lib/utils";
 
 const client = new MercadoPagoConfig({
   accessToken: process.env.MERCADOPAGO_ACCESS_TOKEN || "",
@@ -56,6 +57,24 @@ export async function POST(request: Request) {
       return NextResponse.json({ received: true });
     }
 
+    // Un pago aprobado solo vale si es por el importe y la moneda del pedido.
+    // Si no coincide no tocamos el pedido: queda en el log para revisarlo a mano.
+    if (newStatus === "PAID") {
+      const sameAmount =
+        Math.abs(Number(paymentInfo.transaction_amount) - Number(existingOrder.totalAmount)) < 0.01;
+
+      if (!sameAmount || paymentInfo.currency_id !== "ARS") {
+        console.error("Pago aprobado que no coincide con el pedido:", {
+          orderId,
+          paymentId: String(paymentId),
+          paid: paymentInfo.transaction_amount,
+          currency: paymentInfo.currency_id,
+          expected: existingOrder.totalAmount,
+        });
+        return NextResponse.json({ received: true });
+      }
+    }
+
     const wasAlreadyPaid = existingOrder.status === "PAID";
     const wasAlreadyCancelled = existingOrder.status === "CANCELLED";
 
@@ -98,7 +117,7 @@ export async function POST(request: Request) {
           subject: "¡Tu pago fue confirmado! - DataWave",
           html: `
             <div style="font-family: sans-serif; background:#09090b; color:#fff; padding:24px; border-radius:16px;">
-              <h1 style="color:#22d3ee;">¡Gracias por tu compra, ${existingOrder.customerName}!</h1>
+              <h1 style="color:#22d3ee;">¡Gracias por tu compra, ${escapeHtml(existingOrder.customerName)}!</h1>
               <p>Confirmamos que tu pago fue aprobado. Ya estamos preparando tu pedido.</p>
               <p style="color:#a1a1aa;">Número de pedido: <strong style="color:#fff;">${orderId}</strong></p>
               <p style="color:#a1a1aa;">Total pagado: ${new Intl.NumberFormat("es-AR", {

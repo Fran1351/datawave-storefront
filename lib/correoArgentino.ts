@@ -31,6 +31,9 @@ const DEFAULT_PACKAGE = {
   length: 20, // cm
 };
 
+// El checkout espera esta respuesta: si la API se cuelga, usamos el estimado.
+const TIMEOUT_MS = 8_000;
+
 let cachedToken: { token: string; expiresAt: number } | null = null;
 
 /** true si están cargadas las 4 variables de entorno necesarias. */
@@ -47,6 +50,7 @@ async function getToken(): Promise<string> {
   const res = await fetch(`${BASE_URL}/token`, {
     method: "POST",
     headers: { Authorization: `Basic ${auth}` },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -99,6 +103,7 @@ export async function getCorreoArgentinoRate(
         deliveredType: "D", // entrega a domicilio (usar "S" para sucursal)
         dimensions: DEFAULT_PACKAGE,
       }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
     if (!res.ok) {

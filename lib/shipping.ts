@@ -1,3 +1,5 @@
+import { getCorreoArgentinoRate } from "@/lib/correoArgentino";
+
 // Cálculo simplificado de envío por zona según Código Postal.
 // Estos montos son estimados — reemplazalos por las tarifas reales
 // de Correo Argentino que tengas cargadas en tu cuenta.
@@ -33,4 +35,32 @@ export function getShippingQuote(zipRaw: string): ShippingZone | null {
 
   const match = ZONES.find((z) => z.test(cp));
   return match ? match.zone : null;
+}
+
+export interface ShippingQuote {
+  cost: number;
+  zone: string;
+  source: "correoargentino" | "estimado";
+}
+
+/**
+ * Cotización que usan tanto /api/shipping/quote (lo que ve el cliente) como
+ * /api/checkout (lo que se cobra). Solo servidor.
+ * Devuelve null si el código postal no se reconoce.
+ */
+export async function quoteShipping(zip: string): Promise<ShippingQuote | null> {
+  // 1. API real de Correo Argentino. Devuelve null si no está configurada o
+  // si falla la consulta (CP inválido para la API, error de red, etc.)
+  const rate = await getCorreoArgentinoRate(zip);
+  if (rate && Number.isFinite(rate.price) && rate.price > 0) {
+    return {
+      cost: Math.round(rate.price),
+      zone: rate.productName,
+      source: "correoargentino",
+    };
+  }
+
+  // 2. Estimado por zona como respaldo, en vez de romper el checkout
+  const estimate = getShippingQuote(zip);
+  return estimate ? { cost: estimate.cost, zone: estimate.name, source: "estimado" } : null;
 }

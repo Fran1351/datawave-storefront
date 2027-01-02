@@ -18,10 +18,10 @@ interface ShippingQuote {
 }
 
 export default function CheckoutPage() {
-  const { cart, totalPrice, clearCart } = useCart();
+  const { cart, totalPrice, clearCart, syncCart } = useCart();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("mercadopago");
-  const [confirmedOrder, setConfirmedOrder] = useState<{ id: string; method: PaymentMethod } | null>(null);
+  const [confirmedOrder, setConfirmedOrder] = useState<{ id: string; method: PaymentMethod; total: number } | null>(null);
 
   const [formData, setFormData] = useState({
     name: "",
@@ -132,6 +132,12 @@ export default function CheckoutPage() {
       const data = await response.json();
 
       if (!response.ok) {
+        // Cambió un precio o el envío: mostramos los valores vigentes para que
+        // el cliente los revise y vuelva a confirmar
+        if (data.code === "TOTAL_CHANGED") {
+          syncCart(data.items);
+          if (data.shipping) setShippingQuote(data.shipping);
+        }
         alert(data.error || "Hubo un error al procesar el pedido.");
         setIsSubmitting(false);
         return;
@@ -148,7 +154,7 @@ export default function CheckoutPage() {
       }
 
       // Transferencia o efectivo: mostramos instrucciones en la misma página
-      setConfirmedOrder({ id: data.orderId, method: paymentMethod });
+      setConfirmedOrder({ id: data.orderId, method: paymentMethod, total: data.totalAmount });
       clearCart();
       setIsSubmitting(false);
     } catch (error) {
@@ -191,7 +197,7 @@ export default function CheckoutPage() {
               </div>
               <div className="flex justify-between text-sm border-t border-zinc-800 pt-3">
                 <span className="text-zinc-400">Monto</span>
-                <span className="font-bold">${grandTotal.toLocaleString("es-AR")}</span>
+                <span className="font-bold">${confirmedOrder.total.toLocaleString("es-AR")}</span>
               </div>
               <p className="text-xs text-zinc-500 pt-2">
                 Enviá el comprobante junto con el número de pedido #{shortId} por
@@ -209,7 +215,7 @@ export default function CheckoutPage() {
               </p>
               <div className="flex justify-between text-sm border-t border-zinc-800 pt-3">
                 <span className="text-zinc-400">Total a abonar</span>
-                <span className="font-bold">${grandTotal.toLocaleString("es-AR")}</span>
+                <span className="font-bold">${confirmedOrder.total.toLocaleString("es-AR")}</span>
               </div>
               <p className="text-xs text-zinc-500 pt-2">
                 Te vamos a contactar por email para coordinar el retiro.
