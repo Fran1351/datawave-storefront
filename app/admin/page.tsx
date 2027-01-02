@@ -28,6 +28,7 @@ type Order = {
   shippingAddress: string | null;
   shippingCity: string | null;
   shippingProvince: string | null;
+  shippingZip: string | null;
   paymentMethod: string;
   totalAmount: number;
   status: OrderStatus;
@@ -147,6 +148,7 @@ export default function AdminDashboard() {
       );
     } catch (err: any) {
       alert(err.message || "No se pudo actualizar el estado del pedido");
+      fetchOrders(); // el pedido puede haber cambiado igual: mostramos cómo quedó
     } finally {
       setUpdatingOrderId(null);
     }
@@ -518,7 +520,9 @@ export default function AdminDashboard() {
                           <p className="text-zinc-500 text-xs">{order.customerEmail}</p>
                           {order.shippingCity && (
                             <p className="text-zinc-600 text-xs mt-0.5">
-                              {order.shippingCity}, {order.shippingProvince}
+                              {[order.shippingCity, order.shippingProvince, order.shippingZip && `CP ${order.shippingZip}`]
+                                .filter(Boolean)
+                                .join(", ")}
                             </p>
                           )}
                         </td>

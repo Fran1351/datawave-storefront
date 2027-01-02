@@ -2,10 +2,12 @@ import { NextResponse } from "next/server";
 import { MercadoPagoConfig, Preference } from "mercadopago";
 import { createAdminClient } from "@/lib/supabase-admin";
 import { randomUUID } from "crypto";
-import { getResend } from "@/lib/resend";
+import { mailLayout, notifyOwner, sendMail } from "@/lib/mail";
+import { cancelOrder, readOrder, type Supabase } from "@/lib/orders";
+import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 import { MOCK_PRODUCTS } from "@/app/data/products";
-import { quoteShipping } from "@/lib/shipping";
-import { escapeHtml } from "@/lib/utils";
+import { normalizeZip, quoteShipping } from "@/lib/shipping";
+import { EMAIL_REGEX, escapeHtml, UUID_REGEX } from "@/lib/utils";
 
 const PAYMENT_METHODS = ["mercadopago", "transferencia", "efectivo"];
 const MAX_QUANTITY = 100; // por producto
@@ -24,62 +26,147 @@ function formatPrice(amount: number): string {
   }).format(amount);
 }
 
-// Devuelve el stock descontado en este checkout. Se usa como mucho una vez
-// por pedido: cada camino de error que la llama termina la request.
-async function restoreStock(
-  supabase: ReturnType<typeof createAdminClient>,
-  items: { id: string; quantity: number }[]
-) {
+/** Texto del cliente en una sola línea. null si no es texto o es demasiado largo. */
+function cleanText(value: unknown, maxLength: number): string | null {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length <= maxLength ? text : null;
+}
+
+function badRequest(error: string) {
+  return NextResponse.json({ error }, { status: 400 });
+}
+
+// NEW_ATTEMPT le dice al navegador que el próximo intento va con otro id
+function newAttempt(error: string, status: number) {
+  return NextResponse.json({ error, code: "NEW_ATTEMPT" }, { status });
+}
+
+type StockItem = { id: string; quantity: number };
+
+// Devuelve el stock descontado por esta request, cuando no quedó ningún pedido
+async function restoreStock(supabase: Supabase, orderId: string, items: StockItem[]) {
   const { error } = await supabase.rpc("restore_stock_for_items", { items });
-  if (error) console.error("Error al restaurar stock:", error, items);
+  if (!error) return;
+  await notifyOwner(
+    "no pudimos devolver el stock de una compra que falló",
+    [
+      `Intento: ${orderId}`,
+      ...items.map((item) => `${item.quantity}x ${catalog.get(item.id)?.name}`),
+      `Error: ${error.message}`,
+    ],
+    `stock-sin-devolver-${orderId}`
+  );
+}
+
+// Borra un pedido que quedó incompleto y recién ahí devuelve el stock: si no se
+// pudo borrar, sigue reservándolo y cancelarlo desde el panel lo devolvería otra vez
+async function discardOrder(supabase: Supabase, orderId: string, items: StockItem[]) {
+  const { error } = await supabase.from("Order").delete().eq("id", orderId);
+  if (!error) return restoreStock(supabase, orderId, items);
+  await notifyOwner(
+    "quedó un pedido incompleto",
+    [`Pedido: ${orderId}`, "Falló al registrarse y no pudimos borrarlo. Su stock puede haber quedado reservado."],
+    `pedido-incompleto-${orderId}`
+  );
+}
+
+/**
+ * Busca un pedido ya creado con el mismo id de intento (doble envío, o
+ * reintento porque se perdió la respuesta).
+ * - null: no existe. "busy": se está creando.
+ * - "other": es de otra compra, o ya se canceló. No se informa nada de él.
+ * - "pending" / "paid": es exactamente esta compra.
+ */
+async function findAttempt(
+  supabase: Supabase,
+  order: Record<string, unknown> & { id: string },
+  items: { id: string; price: number; quantity: number }[]
+): Promise<null | "busy" | "other" | "pending" | "paid"> {
+  const { data, error } = await supabase.from("Order").select("*").eq("id", order.id).single();
+  if (error?.code === "PGRST116") return null;
+  if (error) throw new Error(`No se pudo buscar el pedido: ${error.message}`);
+
+  const sameOrder = Object.keys(order).every((key) => String(data[key] ?? "") === String(order[key] ?? ""));
+  if (!sameOrder || data.status === "CANCELLED") return "other";
+
+  const { data: rows, error: rowsError } = await supabase
+    .from("OrderItem")
+    .select("productId, quantity, price")
+    .eq("orderId", order.id);
+  if (rowsError) throw new Error(`No se pudieron leer los items: ${rowsError.message}`);
+  if (rows.length === 0) return "busy";
+
+  const sameItems =
+    rows.length === items.length &&
+    items.every((item) =>
+      rows.some(
+        (row) =>
+          String(row.productId) === item.id && row.quantity === item.quantity && Number(row.price) === item.price
+      )
+    );
+  if (!sameItems) return "other";
+  return data.status === "PENDING" ? "pending" : "paid";
+}
+
+// Igual que findAttempt, pero le da tiempo a la otra request a terminar
+async function waitForAttempt(...args: Parameters<typeof findAttempt>) {
+  let attempt = await findAttempt(...args);
+  // Si no aparece enseguida es que no había otra; si se está creando, esperamos más
+  for (let i = 0; (attempt === null && i < 3) || (attempt === "busy" && i < 10); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    attempt = await findAttempt(...args);
+  }
+  return attempt;
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") return badRequest("El pedido no es válido.");
+
     const {
       items: requestedItems,
-      customerName,
-      customerEmail,
-      customerPhone,
-      shippingAddress,
-      shippingCity,
-      shippingProvince,
-      shippingZip,
-      shippingNotes,
       shippingCost: shownShippingCost = 0,
       paymentMethod = "mercadopago", // "mercadopago" | "transferencia" | "efectivo"
     } = body;
 
     if (!Array.isArray(requestedItems) || requestedItems.length === 0) {
-      return NextResponse.json(
-        { error: "No hay items en el carrito para procesar el pago." },
-        { status: 400 }
-      );
+      return badRequest("No hay items en el carrito para procesar el pago.");
     }
-
-    if (
-      !customerName ||
-      !customerEmail ||
-      typeof customerName !== "string" ||
-      typeof customerEmail !== "string"
-    ) {
-      return NextResponse.json(
-        { error: "Faltan los datos del cliente." },
-        { status: 400 }
-      );
-    }
-
     if (!PAYMENT_METHODS.includes(paymentMethod)) {
-      return NextResponse.json({ error: "El medio de pago no es válido." }, { status: 400 });
+      return badRequest("El medio de pago no es válido.");
+    }
+    if (body.orderId !== undefined && !(typeof body.orderId === "string" && UUID_REGEX.test(body.orderId))) {
+      return badRequest("El pedido no es válido.");
     }
 
-    // El retiro en local (efectivo) no necesita dirección de envío
-    if (paymentMethod !== "efectivo" && (!shippingAddress || !shippingCity)) {
-      return NextResponse.json(
-        { error: "Faltan los datos de envío." },
-        { status: 400 }
-      );
+    const customerName = cleanText(body.customerName, 100);
+    const customerEmail = cleanText(body.customerEmail, 254);
+    const customerPhone = cleanText(body.customerPhone, 50);
+    const shippingNotes = cleanText(body.shippingNotes, 500);
+
+    if (!customerName) return badRequest("Ingresá tu nombre (hasta 100 caracteres).");
+    if (!customerEmail || !EMAIL_REGEX.test(customerEmail)) {
+      return badRequest("Ingresá un email válido.");
+    }
+    if (customerPhone === null || shippingNotes === null) {
+      return badRequest("El teléfono o las notas son demasiado largos.");
+    }
+
+    // El retiro en local (efectivo) no lleva dirección de envío
+    const isPickup = paymentMethod === "efectivo";
+    const shippingAddress = isPickup ? null : cleanText(body.shippingAddress, 200);
+    const shippingCity = isPickup ? null : cleanText(body.shippingCity, 100);
+    const shippingProvince = isPickup ? null : cleanText(body.shippingProvince, 100);
+    const shippingZip = isPickup ? null : normalizeZip(String(body.shippingZip ?? ""));
+
+    if (!isPickup) {
+      if (!shippingAddress || !shippingCity || !shippingProvince) {
+        return badRequest("Revisá la dirección, la ciudad y la provincia del envío.");
+      }
+      if (!shippingZip) return badRequest("Código postal no reconocido.");
     }
 
     // Del navegador solo tomamos id y cantidad. Nombre y precio salen del
@@ -113,12 +200,8 @@ export async function POST(request: Request) {
     });
 
     // El envío se vuelve a cotizar acá. El retiro en local no tiene costo.
-    const shipping =
-      paymentMethod === "efectivo" ? null : await quoteShipping(String(shippingZip ?? ""));
-
-    if (paymentMethod !== "efectivo" && !shipping) {
-      return NextResponse.json({ error: "Código postal no reconocido." }, { status: 400 });
-    }
+    const shipping = shippingZip ? await quoteShipping(shippingZip) : null;
+    if (!isPickup && !shipping) return badRequest("Código postal no reconocido.");
 
     const shippingCost = shipping?.cost ?? 0;
 
@@ -139,92 +222,122 @@ export async function POST(request: Request) {
     }
 
     const supabase = createAdminClient();
-    const orderId = randomUUID();
     const totalAmount =
       items.reduce((acc, item) => acc + item.price * item.quantity, 0) + shippingCost;
     const stockItems = items.map(({ id, quantity }) => ({ id, quantity }));
 
-    // 1. Descontamos el stock ANTES de crear el pedido, todo en una sola
-    // transacción atómica (ver supabase-stock-functions.sql). Si algún
-    // producto no tiene stock suficiente, no se crea el pedido.
-    const { error: stockError } = await supabase.rpc("decrement_stock_for_order", {
-      items: stockItems,
-    });
-
-    if (stockError) {
-      const insufficientMatch = stockError.message?.match(/insufficient_stock:(.+)/);
-      if (insufficientMatch) {
-        const failedId = insufficientMatch[1];
-        const failedItem = items.find((item) => item.id === failedId);
-        const productLabel = failedItem?.name || "un producto";
-        return NextResponse.json(
-          { error: `No hay stock suficiente de "${productLabel}". Ajustá la cantidad en tu carrito.` },
-          { status: 409 }
-        );
-      }
-
-      console.error("Error al descontar stock:", stockError);
-      return NextResponse.json(
-        { error: "No se pudo verificar el stock. Intentá de nuevo." },
-        { status: 500 }
-      );
-    }
-
-    // 2. Creamos el pedido en estado PENDING
-    const { error: orderError } = await supabase.from("Order").insert({
+    // El id lo genera el navegador, uno por intento de compra: si la misma
+    // compra llega dos veces, el segundo insert choca y no se duplica el pedido
+    const orderId: string = body.orderId ?? randomUUID();
+    const order = {
       id: orderId,
       customerEmail,
       customerName,
       customerPhone: customerPhone || null,
-      shippingAddress: shippingAddress || null,
-      shippingCity: shippingCity || null,
-      shippingProvince: shippingProvince || null,
-      shippingZip: shippingZip || null,
+      shippingAddress,
+      shippingCity,
+      shippingProvince,
+      shippingZip,
       shippingNotes: shippingNotes || null,
       paymentMethod,
       totalAmount,
-      status: "PENDING",
-      updatedAt: new Date().toISOString(),
-    });
+    };
 
-    if (orderError) {
-      console.error("Error al crear el pedido:", orderError);
-      // El stock ya se descontó, pero todavía no existen filas de OrderItem
-      // (recién las vamos a crear después), así que devolvemos el stock
-      // a partir del array de items original, no del pedido.
-      await restoreStock(supabase, stockItems);
-      return NextResponse.json(
-        { error: "No se pudo registrar el pedido." },
-        { status: 500 }
-      );
+    let attempt = body.orderId ? await findAttempt(supabase, order, items) : null;
+    let created = false;
+
+    if (attempt === null) {
+      // 1. Descontamos el stock ANTES de crear el pedido, todo en una sola
+      // transacción atómica (ver supabase-stock-functions.sql). Si algún
+      // producto no tiene stock suficiente, no se crea el pedido.
+      const { error: stockError } = await supabase.rpc("decrement_stock_for_order", {
+        items: stockItems,
+      });
+
+      if (stockError) {
+        const failedId = stockError.message?.match(/insufficient_stock:(.+)/)?.[1];
+        if (!failedId) {
+          console.error("Error al descontar stock:", stockError);
+          if (!stockError.code) {
+            await notifyOwner(
+              "una compra se cortó al descontar stock",
+              [
+                `Intento: ${orderId}`,
+                ...items.map((item) => `${item.quantity}x ${item.name}`),
+                "No se creó el pedido, pero no sabemos si el stock llegó a descontarse. Revisalo.",
+              ],
+              `stock-cortado-${orderId}`
+            );
+          }
+          return NextResponse.json(
+            { error: "No se pudo verificar el stock. Intentá de nuevo." },
+            { status: 500 }
+          );
+        }
+
+        // Las últimas unidades pueden haberse ido en un doble envío de esta misma compra
+        attempt = body.orderId ? await waitForAttempt(supabase, order, items) : null;
+        if (attempt === null) {
+          const failedItem = items.find((item) => item.id === failedId);
+          return NextResponse.json(
+            {
+              error: `No hay stock suficiente de "${failedItem?.name || "un producto"}". Ajustá la cantidad en tu carrito.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
     }
 
-    // 3. Creamos los items del pedido
-    const orderItems = items.map((item) => ({
-      id: randomUUID(),
-      orderId,
-      productId: item.id,
-      quantity: item.quantity,
-      price: item.price,
-    }));
+    if (attempt === null) {
+      // 2. Creamos el pedido en estado PENDING
+      const { error: orderError } = await supabase
+        .from("Order")
+        .insert({ ...order, status: "PENDING", updatedAt: new Date().toISOString() });
 
-    const { error: itemsError } = await supabase.from("OrderItem").insert(orderItems);
+      if (orderError?.code === "23505") {
+        // Otra request con el mismo id ganó la carrera: devolvemos lo que
+        // descontó esta y seguimos con el pedido que ya existe
+        await restoreStock(supabase, orderId, stockItems);
+        attempt = await waitForAttempt(supabase, order, items);
+      } else if (orderError) {
+        console.error("Error al crear el pedido:", orderError);
+        await discardOrder(supabase, orderId, stockItems);
+        return newAttempt("No se pudo registrar el pedido. Intentá de nuevo.", 500);
+      } else {
+        // 3. Creamos los items del pedido
+        const { error: itemsError } = await supabase.from("OrderItem").insert(
+          items.map((item) => ({
+            id: randomUUID(),
+            orderId,
+            productId: item.id,
+            quantity: item.quantity,
+            price: item.price,
+          }))
+        );
 
-    if (itemsError) {
-      console.error("Error al crear los items del pedido:", itemsError);
-      // El stock ya se descontó y el pedido ya se creó, pero OrderItem
-      // falló: revertimos el stock a partir del array original (no de
-      // OrderItem, que no llegó a crearse) y borramos el pedido huérfano.
-      await restoreStock(supabase, stockItems);
-      try {
-        await supabase.from("Order").delete().eq("id", orderId);
-      } catch (deleteError) {
-        console.error("Error al borrar el pedido huérfano:", deleteError);
+        if (itemsError) {
+          console.error("Error al crear los items del pedido:", itemsError);
+          await discardOrder(supabase, orderId, stockItems);
+          return newAttempt("No se pudieron registrar los productos del pedido. Intentá de nuevo.", 500);
+        }
+        attempt = "pending";
+        created = true;
       }
+    }
+
+    if (attempt === "other") {
+      return newAttempt("Este intento de compra ya no es válido. Volvé a confirmar el pedido.", 409);
+    }
+    if (attempt === "busy" || attempt === null) {
       return NextResponse.json(
-        { error: "No se pudieron registrar los productos del pedido." },
-        { status: 500 }
+        { error: "Tu pedido se está procesando. Esperá unos segundos y volvé a confirmar." },
+        { status: 503 }
       );
+    }
+    if (attempt === "paid" && paymentMethod === "mercadopago") {
+      // Ya lo pagó: a la página de pago aprobado, que además vacía el carrito
+      return NextResponse.json({ orderId, init_point: `/carrito/success?external_reference=${orderId}` });
     }
 
     // 4. Si es Mercado Pago, armamos la preferencia con el envío como ítem aparte.
@@ -267,82 +380,95 @@ export async function POST(request: Request) {
         if (!preference.init_point) throw new Error("La preferencia no trajo init_point");
       } catch (preferenceError) {
         console.error("Error al crear la preferencia de Mercado Pago:", preferenceError);
-        // Sin link de pago el pedido no se puede pagar. Lo dejamos CANCELLED
-        // (así el webhook tampoco vuelve a devolver el stock) y liberamos el stock.
-        const { error: cancelError } = await supabase
-          .from("Order")
-          .update({ status: "CANCELLED", updatedAt: new Date().toISOString() })
-          .eq("id", orderId);
-        if (cancelError) console.error("Error al cancelar el pedido sin pago:", cancelError);
-        await restoreStock(supabase, stockItems);
-        return NextResponse.json(
-          { error: "No pudimos conectar con Mercado Pago. Intentá de nuevo o elegí otro medio de pago." },
-          { status: 502 }
-        );
+        const error = "No pudimos conectar con Mercado Pago. Intentá de nuevo o elegí otro medio de pago.";
+
+        // Si el pedido ya existía puede tener un link de pago anterior: no lo
+        // tocamos, y el próximo intento sigue con el mismo
+        if (!created) return NextResponse.json({ error }, { status: 502 });
+
+        // Sin link de pago el pedido no se puede pagar: lo cancelamos, que
+        // además devuelve el stock
+        const cancelled = await readOrder(supabase, orderId)
+          .then(({ order: row }) => row && cancelOrder(supabase, row, null))
+          .catch((cancelError) => {
+            console.error("Error al cancelar el pedido sin pago:", cancelError);
+            return "rejected";
+          });
+        if (cancelled === "rejected") {
+          await notifyOwner(
+            "quedó pendiente un pedido que no se puede pagar",
+            [`Pedido: ${orderId}`, "Falló Mercado Pago y no pudimos cancelarlo. Cancelalo desde el panel para liberar el stock."],
+            `pedido-sin-pago-${orderId}`
+          );
+        }
+        return newAttempt(error, 502);
       }
     }
 
-    // 5. Mail de confirmación del pedido recibido (no implica pago aprobado)
-    const resend = getResend();
-    if (resend) {
-      try {
-        await resend.emails.send({
-          from: "DataWave <onboarding@resend.dev>", // luego migrás a tu dominio
-          to: customerEmail,
-          subject: "Confirmamos tu pedido en DataWave",
-          html: `
-            <div style="font-family: sans-serif; background:#09090b; color:#fff; padding:24px; border-radius:16px;">
-              <h1 style="color:#22d3ee;">¡Gracias por tu compra, ${escapeHtml(customerName)}!</h1>
-              <p>Recibimos tu pedido y en breve vas a poder completar el pago.</p>
-              <p style="color:#a1a1aa;">Número de pedido: <strong style="color:#fff;">${orderId}</strong></p>
-              ${shippingAddress ? `<p style="color:#a1a1aa;">Dirección de entrega: ${escapeHtml(shippingAddress)}</p>` : ""}
-              <p style="margin-top:16px;">
-                <a href="${process.env.NEXT_PUBLIC_SITE_URL}/seguimiento" style="color:#22d3ee;">
-                  Seguí el estado de tu pedido acá
-                </a>
-              </p>
-            </div>
-          `,
-        });
-      } catch (emailError) {
-        // No bloqueamos el checkout si falla el mail
-        console.error("Error al enviar el mail de confirmación:", emailError);
-      }
-    }
+    // 5. Mail de confirmación del pedido recibido (no implica pago aprobado).
+    // Si falla queda en el log, pero no bloquea la compra.
+    const strong = (text: string) => `<strong style="color:#fff;">${text}</strong>`;
+    const line = (text: string) => `<p style="color:#a1a1aa;">${text}</p>`;
+    const shippingLine = shippingAddress
+      ? escapeHtml([shippingAddress, shippingCity, shippingProvince, `CP ${shippingZip}`].join(", "))
+      : "";
 
-    // 5.5. Aviso interno de pedido nuevo
+    const nextStep = {
+      mercadopago: "<p>Recibimos tu pedido. Cuando Mercado Pago apruebe el pago te mandamos otro mail.</p>",
+      transferencia: `
+        <p>Recibimos tu pedido. Para completarlo, transferí el total a esta cuenta:</p>
+        ${line(`Alias: ${strong(BANK_ALIAS)}<br>CVU: ${strong(BANK_CVU)}<br>Titular: ${strong(BANK_HOLDER)}`)}
+        <p>Después enviá el comprobante junto con el número de pedido para que confirmemos tu compra.</p>`,
+      efectivo:
+        "<p>Recibimos tu pedido. Pagás en efectivo cuando pases a retirarlo por el local. Te vamos a contactar por email para coordinar el retiro.</p>",
+    }[paymentMethod as "mercadopago" | "transferencia" | "efectivo"];
+
+    await sendMail(
+      {
+        to: customerEmail,
+        subject: "Recibimos tu pedido en DataWave",
+        html: mailLayout(
+          `¡Gracias por tu compra, ${escapeHtml(customerName)}!`,
+          nextStep +
+            line(`Número de pedido: ${strong(orderId)}`) +
+            line(`Total: ${strong(formatPrice(totalAmount))}`) +
+            (shippingLine && line(`Dirección de entrega: ${shippingLine}`)),
+          { path: "/seguimiento", label: "Seguí el estado de tu pedido acá" }
+        ),
+      },
+      `pedido-${orderId}-cliente`
+    );
+
+    // Aviso interno de pedido nuevo
     const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
-    if (resend && adminEmail) {
-      try {
-        const itemsList = items
-          .map((item) => `${item.quantity}x ${escapeHtml(item.name)} — ${formatPrice(item.price * item.quantity)}`)
-          .join("<br>");
+    if (adminEmail) {
+      const itemsList = items
+        .map((item) => `${item.quantity}x ${escapeHtml(item.name)} — ${formatPrice(item.price * item.quantity)}`)
+        .join("<br>");
 
-        await resend.emails.send({
-          from: "DataWave <onboarding@resend.dev>",
+      await sendMail(
+        {
           to: adminEmail,
           subject: `Nuevo pedido de ${customerName} — ${formatPrice(totalAmount)}`,
-          html: `
-            <div style="font-family: sans-serif; background:#09090b; color:#fff; padding:24px; border-radius:16px;">
-              <h1 style="color:#22d3ee;">Nuevo pedido recibido</h1>
-              <p style="color:#a1a1aa;">Número de pedido: <strong style="color:#fff;">${orderId}</strong></p>
-              <p style="color:#a1a1aa;">Cliente: <strong style="color:#fff;">${escapeHtml(customerName)}</strong> (${escapeHtml(customerEmail)})</p>
-              <p style="color:#a1a1aa;">Método de pago: <strong style="color:#fff;">${paymentMethod}</strong></p>
-              ${shippingAddress ? `<p style="color:#a1a1aa;">Envío a: ${escapeHtml([shippingAddress, shippingCity, shippingProvince].filter(Boolean).join(", "))}</p>` : ""}
-              <hr style="border-color:#27272a; margin:16px 0;">
-              <p style="color:#a1a1aa;">${itemsList}</p>
-              <p style="margin-top:16px; font-weight:bold;">Total: ${formatPrice(totalAmount)}</p>
-              <p style="margin-top:16px;">
-                <a href="${process.env.NEXT_PUBLIC_SITE_URL}/admin" style="color:#22d3ee;">
-                  Ver en el panel de administración
-                </a>
-              </p>
-            </div>
-          `,
-        });
-      } catch (adminEmailError) {
-        console.error("Error al enviar el aviso de pedido nuevo:", adminEmailError);
-      }
+          html: mailLayout(
+            "Nuevo pedido recibido",
+            line(`Número de pedido: ${strong(orderId)}`) +
+              line(`Cliente: ${strong(escapeHtml(customerName))} (${escapeHtml(customerEmail)})`) +
+              line(`Método de pago: ${strong(paymentMethod)}`) +
+              (shipping
+                ? line(`Envío a: ${shippingLine}`) +
+                  line(
+                    `Envío cobrado: ${strong(formatPrice(shippingCost))} (zona ${escapeHtml(shipping.zone)}, cotizado para el CP ${shippingZip})`
+                  )
+                : line("Retiro en el local")) +
+              `<hr style="border-color:#27272a; margin:16px 0;">` +
+              line(itemsList) +
+              `<p style="margin-top:16px; font-weight:bold;">Total: ${formatPrice(totalAmount)}</p>`,
+            { path: "/admin", label: "Ver en el panel de administración" }
+          ),
+        },
+        `pedido-${orderId}-interno`
+      );
     }
 
     // 6. Mercado Pago sigue en su sitio; transferencia y efectivo terminan acá
@@ -351,10 +477,10 @@ export async function POST(request: Request) {
         ? { id: preference.id, init_point: preference.init_point, orderId }
         : { success: true, orderId, paymentMethod, totalAmount }
     );
-  } catch (error: any) {
+  } catch (error) {
     console.error("Error inesperado en el checkout:", error);
     return NextResponse.json(
-      { error: error.message || "Error interno al procesar el pago" },
+      { error: "No pudimos procesar el pedido. Intentá de nuevo en unos minutos." },
       { status: 500 }
     );
   }

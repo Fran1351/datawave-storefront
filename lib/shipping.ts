@@ -43,12 +43,21 @@ export interface ShippingQuote {
   source: "correoargentino" | "estimado";
 }
 
+/** "c1000 abc" -> "C1000ABC". Devuelve null si no es un código postal argentino. */
+export function normalizeZip(zip: string): string | null {
+  const normalized = zip.replace(/\s/g, "").toUpperCase();
+  return /^[A-Z]?\d{4}([A-Z]{3})?$/.test(normalized) ? normalized : null;
+}
+
 /**
  * Cotización que usan tanto /api/shipping/quote (lo que ve el cliente) como
  * /api/checkout (lo que se cobra). Solo servidor.
  * Devuelve null si el código postal no se reconoce.
  */
-export async function quoteShipping(zip: string): Promise<ShippingQuote | null> {
+export async function quoteShipping(rawZip: string): Promise<ShippingQuote | null> {
+  const zip = normalizeZip(rawZip);
+  if (!zip) return null;
+
   // 1. API real de Correo Argentino. Devuelve null si no está configurada o
   // si falla la consulta (CP inválido para la API, error de red, etc.)
   const rate = await getCorreoArgentinoRate(zip);

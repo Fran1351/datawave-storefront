@@ -23,6 +23,37 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
+// El carrito guardado puede ser de una versión vieja del sitio (precios como
+// "$9.000", sin stock) o estar roto: nos quedamos solo con lo que sirve
+function parseSavedCart(saved: unknown): CartItem[] {
+  if (!Array.isArray(saved)) return [];
+
+  const items = new Map<string, CartItem>();
+  for (const item of saved) {
+    if (!item || typeof item !== "object" || !["string", "number"].includes(typeof item.id)) continue;
+
+    const id = String(item.id);
+    const quantity = Math.max(1, Math.floor(Number(item.quantity)) || 1);
+    const price =
+      typeof item.price === "string" && isNaN(Number(item.price))
+        ? Number(item.price.replace(/\D/g, ""))
+        : Number(item.price);
+    const stock = Math.floor(Number(item.stock ?? NaN));
+    const image = typeof item.image === "string" && /^\/(?!\/)/.test(item.image) ? item.image : "";
+
+    items.set(id, {
+      ...item,
+      name: typeof item.name === "string" ? item.name : "Producto",
+      price: Number.isFinite(price) && price > 0 ? price : 0,
+      image,
+      quantity: quantity + (items.get(id)?.quantity ?? 0),
+      // Sin dato de stock no dejamos sumar más unidades de las que ya eligió
+      stock: stock >= 0 ? stock : quantity,
+    });
+  }
+  return [...items.values()];
+}
+
 export function CartProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -31,7 +62,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const savedCart = localStorage.getItem("datawave-cart");
     if (savedCart) {
       try {
-        setCart(JSON.parse(savedCart));
+        setCart(parseSavedCart(JSON.parse(savedCart)));
       } catch (e) {
         console.error("Error al cargar el carrito", e);
       }
@@ -92,7 +123,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
         const stock = Number(item.stock ?? 0);
         if (quantity > stock) {
           withinStock = false;
-          return { ...item, quantity: stock };
+          // Bajar la cantidad siempre se puede; subirla, hasta el stock. Nunca queda en 0
+          return { ...item, quantity: Math.min(quantity, Math.max(stock, item.quantity)) };
         }
         return { ...item, quantity };
       })

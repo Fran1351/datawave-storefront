@@ -78,7 +78,7 @@ export function CartDrawer({ isOpen, onClose, items, onUpdateQuantity }: CartDra
                   >
                     <div className="relative w-16 h-16 bg-zinc-900 rounded-xl overflow-hidden flex-shrink-0 border border-zinc-800">
                       <Image
-                        src={item.image}
+                        src={item.image || "/placeholder.png"}
                         alt={item.name || item.title || "Item"}
                         fill
                         className="object-contain p-1"

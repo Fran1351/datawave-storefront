@@ -1,12 +1,51 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useCart } from "@/app/context/CartContext";
+import { clearAttempt, currentAttemptId } from "@/app/lib/checkout-attempt";
+
+const CHECKS = 10;
+const CHECK_INTERVAL_MS = 3_000;
 
 function SuccessContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get("external_reference");
+  const { clearCart } = useCart();
+
+  // Abrir esta página no prueba que haya un pago: vaciamos el carrito solo si el
+  // pedido es el que se inició en este navegador y el servidor lo da por pagado.
+  // El aviso de Mercado Pago puede tardar, así que preguntamos varias veces.
+  useEffect(() => {
+    if (!orderId || orderId !== currentAttemptId()) return;
+    let active = true;
+
+    (async () => {
+      for (let i = 0; active && i < CHECKS; i++) {
+        const data = await fetch("/api/orders/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderId }),
+        })
+          .then((res) => res.json())
+          .catch(() => null);
+
+        if (!active) return;
+        if (data?.paid) {
+          clearCart();
+          clearAttempt();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, CHECK_INTERVAL_MS));
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderId]);
 
   return (
     <main className="min-h-screen bg-zinc-950 text-white flex items-center justify-center px-6">

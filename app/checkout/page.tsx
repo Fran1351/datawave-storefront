@@ -4,12 +4,10 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useCart } from "@/app/context/CartContext";
+import { clearAttempt, getAttemptId } from "@/app/lib/checkout-attempt";
+import { BANK_ALIAS, BANK_CVU, BANK_HOLDER } from "@/lib/payment-info";
 
 type PaymentMethod = "mercadopago" | "transferencia" | "efectivo";
-
-const BANK_ALIAS = "tiendadata";
-const BANK_CVU = "0000003100030773703864";
-const BANK_HOLDER = "Agustin Elian Rodriguez";
 
 interface ShippingQuote {
   cost: number;
@@ -28,6 +26,7 @@ export default function CheckoutPage() {
     email: "",
     address: "",
     city: "",
+    province: "",
     zip: "",
   });
 
@@ -35,6 +34,28 @@ export default function CheckoutPage() {
   const [isQuoting, setIsQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const submittingRef = useRef(false); // el estado llega tarde para frenar un doble envío
+  const confirmationRef = useRef<HTMLHeadingElement>(null);
+
+  // Al confirmar, la pantalla cambia entera: llevamos la vista y el foco al resultado
+  useEffect(() => {
+    if (!confirmedOrder) return;
+    window.scrollTo(0, 0);
+    confirmationRef.current?.focus({ preventScroll: true });
+  }, [confirmedOrder]);
+
+  // Si vuelve con "atrás" desde Mercado Pago, el navegador puede restaurar la
+  // página tal como quedó, con el botón bloqueado
+  useEffect(() => {
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
 
   const requiresShipping = paymentMethod !== "efectivo";
   const shippingCost = requiresShipping ? shippingQuote?.cost ?? 0 : 0;
@@ -100,7 +121,10 @@ export default function CheckoutPage() {
       return;
     }
 
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
+    let redirecting = false;
 
     try {
       const items = cart.map((item) => ({
@@ -111,22 +135,24 @@ export default function CheckoutPage() {
         currency_id: "ARS",
       }));
 
+      const order = {
+        items,
+        customerName: formData.name,
+        customerEmail: formData.email,
+        shippingAddress: requiresShipping ? formData.address : "",
+        shippingCity: requiresShipping ? formData.city : "",
+        shippingProvince: requiresShipping ? formData.province : "",
+        shippingZip: requiresShipping ? formData.zip : "",
+        shippingCost,
+        paymentMethod,
+      };
+
       const response = await fetch("/api/checkout", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          items,
-          customerName: formData.name,
-          customerEmail: formData.email,
-          shippingAddress: requiresShipping ? formData.address : "",
-          shippingCity: requiresShipping ? formData.city : "",
-          shippingZip: requiresShipping ? formData.zip : "",
-          shippingCost,
-          shippingZone: shippingQuote?.zone ?? null,
-          paymentMethod,
-        }),
+        body: JSON.stringify({ ...order, orderId: getAttemptId(order) }),
       });
 
       const data = await response.json();
@@ -138,17 +164,17 @@ export default function CheckoutPage() {
           syncCart(data.items);
           if (data.shipping) setShippingQuote(data.shipping);
         }
+        if (data.code === "NEW_ATTEMPT") clearAttempt();
         alert(data.error || "Hubo un error al procesar el pedido.");
-        setIsSubmitting(false);
         return;
       }
 
       if (paymentMethod === "mercadopago") {
         if (data.init_point) {
+          redirecting = true;
           window.location.href = data.init_point;
         } else {
           alert("Hubo un error al iniciar la preferencia de pago.");
-          setIsSubmitting(false);
         }
         return;
       }
@@ -156,26 +182,34 @@ export default function CheckoutPage() {
       // Transferencia o efectivo: mostramos instrucciones en la misma página
       setConfirmedOrder({ id: data.orderId, method: paymentMethod, total: data.totalAmount });
       clearCart();
-      setIsSubmitting(false);
+      clearAttempt();
     } catch (error) {
       console.error("Error en el checkout:", error);
-      setIsSubmitting(false);
+      alert(
+        "No pudimos confirmar si tu pedido se registró. Revisá tu conexión y volvé a confirmar: si ya se había registrado, no se duplica."
+      );
+    } finally {
+      // Si está yendo a Mercado Pago, el botón queda bloqueado hasta salir
+      if (!redirecting) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
   // Pantalla de confirmación (transferencia / efectivo)
   if (confirmedOrder) {
-    const shortId = confirmedOrder.id.slice(0, 8).toUpperCase();
-
     return (
       <main className="min-h-screen bg-zinc-950 text-white pt-36 pb-20 px-6 max-w-2xl mx-auto">
         <div className="bg-zinc-900/40 border border-zinc-800/80 rounded-2xl p-8 backdrop-blur-xl text-center">
           <div className="w-14 h-14 rounded-full bg-cyan-400/10 border border-cyan-400/30 flex items-center justify-center mx-auto mb-6">
             <span className="text-cyan-400 text-2xl">✓</span>
           </div>
-          <h1 className="text-2xl font-black mb-2">¡PEDIDO REGISTRADO!</h1>
+          <h1 ref={confirmationRef} tabIndex={-1} className="text-2xl font-black mb-2 outline-none">
+            ¡PEDIDO REGISTRADO!
+          </h1>
           <p className="text-zinc-400 text-sm mb-8">
-            Número de pedido: <span className="text-white font-mono">#{shortId}</span>
+            Número de pedido: <span className="text-white font-mono break-all">{confirmedOrder.id}</span>
           </p>
 
           {confirmedOrder.method === "transferencia" ? (
@@ -200,7 +234,7 @@ export default function CheckoutPage() {
                 <span className="font-bold">${confirmedOrder.total.toLocaleString("es-AR")}</span>
               </div>
               <p className="text-xs text-zinc-500 pt-2">
-                Enviá el comprobante junto con el número de pedido #{shortId} por
+                Enviá el comprobante junto con el número de pedido por
                 WhatsApp o email para que confirmemos tu compra.
               </p>
             </div>
@@ -219,10 +253,18 @@ export default function CheckoutPage() {
               </div>
               <p className="text-xs text-zinc-500 pt-2">
                 Te vamos a contactar por email para coordinar el retiro.
-                Mencioná el número de pedido #{shortId}.
+                Mencioná el número de pedido.
               </p>
             </div>
           )}
+
+          <p className="text-sm text-zinc-400 mt-6">
+            Guardá el número: con él y tu email podés{" "}
+            <Link href="/seguimiento" className="text-cyan-400 hover:underline">
+              ver el estado del pedido
+            </Link>
+            .
+          </p>
 
           <Link
             href="/productos"
@@ -272,6 +314,7 @@ export default function CheckoutPage() {
                   type="text"
                   name="name"
                   required
+                  maxLength={100}
                   value={formData.name}
                   onChange={handleChange}
                   placeholder="Juan Pérez"
@@ -284,6 +327,7 @@ export default function CheckoutPage() {
                   type="email"
                   name="email"
                   required
+                  maxLength={254}
                   value={formData.email}
                   onChange={handleChange}
                   placeholder="juan@ejemplo.com"
@@ -299,6 +343,7 @@ export default function CheckoutPage() {
                       type="text"
                       name="address"
                       required
+                      maxLength={200}
                       value={formData.address}
                       onChange={handleChange}
                       placeholder="Av. Corrientes 1234"
@@ -311,9 +356,23 @@ export default function CheckoutPage() {
                       type="text"
                       name="city"
                       required
+                      maxLength={100}
                       value={formData.city}
                       onChange={handleChange}
                       placeholder="Ciudad"
+                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:border-cyan-400 transition"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">Provincia</label>
+                    <input
+                      type="text"
+                      name="province"
+                      required
+                      maxLength={100}
+                      value={formData.province}
+                      onChange={handleChange}
+                      placeholder="Provincia"
                       className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:border-cyan-400 transition"
                     />
                   </div>
